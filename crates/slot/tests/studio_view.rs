@@ -148,7 +148,7 @@ fn an_empty_sheet_says_why() {
         true,
     );
     s.press(Btn::A);
-    s.art_arrived(false, false);
+    s.art_arrived(false, false, false);
     assert!(texts(&view(&s, 720.0).items).contains(&"No Art Found".to_string()));
     s.art_failed = true;
     assert!(texts(&view(&s, 720.0).items).contains(&"No Connection".to_string()));
@@ -251,7 +251,7 @@ fn an_empty_sheet_of_duplicates_says_so() {
     s.press(Btn::A);
     s.adopt_text([7, 8, 9]);
     s.duplicates = true;
-    s.art_arrived(false, false);
+    s.art_arrived(false, false, false);
     assert!(texts(&view(&s, 720.0).items).contains(&"No New Labels".to_string()));
 }
 
@@ -261,7 +261,7 @@ fn a_worn_label_with_nothing_new_says_so_beside_the_marker() {
     to_row(&mut s, Row::Label);
     s.press(Btn::A);
     s.duplicates = true;
-    s.art_arrived(false, false);
+    s.art_arrived(false, false, false);
     let items = view(&s, 720.0).items;
     assert!(texts(&items).contains(&"No New Labels".to_string()));
     assert_eq!(s.sheet, vec![LabelKind::Hand]);
@@ -718,7 +718,7 @@ fn a_worn_label_with_no_art_found_says_there_are_no_other_labels() {
     let mut s = gba();
     to_row(&mut s, Row::Label);
     s.press(Btn::A);
-    s.art_arrived(false, false);
+    s.art_arrived(false, false, false);
     let texts = texts(&view(&s, 720.0).items);
     assert!(texts.contains(&"No Other Labels".to_string()), "{texts:?}");
     assert!(!texts.contains(&"No Art Found".to_string()));

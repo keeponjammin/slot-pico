@@ -34,6 +34,7 @@ fn job(gen: u64, shell: Option<ShellChoice>) -> PreviewJob {
         marker: true,
         real: None,
         logo: None,
+        shot: None,
         wheel: None,
         existing: None,
         look: None,
