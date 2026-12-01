@@ -4,6 +4,8 @@
 
 - Changing the shader in the menu over your own copy of PICO-8 now shows the new look on the game under the menu straight away, instead of only once you resume.
 - The Screenshot shortcut now works while your own copy of PICO-8 plays. The screenshot goes with the cart's other screenshots, those taken on fake-08 too, without the blue light filter, and "Screenshot Captured" shows at the top of the screen.
+- Cart Studio's label printer prints for PICO-8 carts. It used to say "No other labels". Now it prints your newest screenshot of the cart as a label, and the cart's own label when it wears another one, so you can always go back to it. Neither needs Wi-Fi.
+- If you change the blue light filter while your own copy of PICO-8 plays, slot keeps the change when you come back.
 
 ## [1.16.0.8]
 

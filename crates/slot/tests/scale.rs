@@ -35,6 +35,7 @@ fn root_for(platform: Platform) -> TempDir {
             d
         }
         Platform::Pico8 => unreachable!("PICO-8 never plays inside slot"),
+        Platform::Ports => unreachable!("a port never plays inside slot"),
     }
 }
 

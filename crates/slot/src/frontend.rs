@@ -172,7 +172,7 @@ struct StudioSync {
     chips_for: Option<[u8; 3]>,
     gen: u64,
     last: Option<crate::studio_faces::PreviewJob>,
-    face_slots: [Option<TexId>; 4],
+    face_slots: [Option<TexId>; 5],
     bare: Option<TexId>,
     under: [Option<TexId>; 2],
     chips: Option<TexId>,
@@ -191,7 +191,7 @@ impl StudioSync {
             last: None,
             hand: [None; 6],
             marker_ink: None,
-            face_slots: [None; 4],
+            face_slots: [None; 5],
             bare: None,
             under: [None; 2],
             chips: None,
@@ -285,6 +285,7 @@ fn sync_studio(app: &mut App, compositor: &mut Compositor, st: &mut StudioSync) 
                     LabelKind::Real => 1,
                     LabelKind::Logo => 2,
                     LabelKind::Hand => 3,
+                    LabelKind::Shot => 4,
                 };
                 let (w, h) = (faces.bare.w, faces.bare.h);
                 let mut texes = Vec::new();
@@ -1631,7 +1632,7 @@ impl Frontend {
     /// What slot is handing the device to, now that the seated cart is held
     /// in the slot. slot's sound is let go meanwhile: the device takes a
     /// quarter of a second to close, and PICO-8 wants it a second later.
-    pub fn take_hand_off(&mut self) -> Option<crate::pico8::Launch> {
+    pub fn take_hand_off(&mut self) -> Option<crate::outside::Outside> {
         let launch = self.session.app_mut().take_hand_off()?;
         self.session.close_audio_soon();
         Some(launch)
@@ -1654,8 +1655,8 @@ impl Frontend {
     }
 
     /// Hands off by exiting, for a frontend that cannot run the program.
-    pub fn hand_off_by_relaunch(&mut self, launch: &crate::pico8::Launch) {
-        self.session.app_mut().hand_off_by_relaunch(launch);
+    pub fn hand_off_by_relaunch(&mut self, outside: &crate::outside::Outside) {
+        self.session.app_mut().hand_off_by_relaunch(outside);
     }
 
     pub fn repairing(&self) -> bool {

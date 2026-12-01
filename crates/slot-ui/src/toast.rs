@@ -43,12 +43,16 @@ pub enum Toast {
     TintLow,
     TintMedium,
     TintHigh,
+    PortsFetching,
+    PortsReady,
+    PortsFetchFailed,
+    PortsNeedWifi,
     Palette(GbColors),
     Duplicate(QuickRow),
 }
 
 impl Toast {
-    const FIXED: [Toast; 35] = [
+    const FIXED: [Toast; 39] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::GameReset,
@@ -84,6 +88,10 @@ impl Toast {
         Toast::TintLow,
         Toast::TintMedium,
         Toast::TintHigh,
+        Toast::PortsFetching,
+        Toast::PortsReady,
+        Toast::PortsFetchFailed,
+        Toast::PortsNeedWifi,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -125,6 +133,11 @@ impl Toast {
         match self {
             Toast::CardRepaired | Toast::CardRepairFailed => REPAIR_HOLD_MS,
             Toast::Duplicate(_) | Toast::KidUnlocked => WARNING_HOLD_MS,
+            // Getting ports ready is said again for as long as it takes.
+            Toast::PortsFetching
+            | Toast::PortsReady
+            | Toast::PortsFetchFailed
+            | Toast::PortsNeedWifi => WARNING_HOLD_MS,
             Toast::TintOff | Toast::TintLow | Toast::TintMedium | Toast::TintHigh => TINT_HOLD_MS,
             _ => crate::hud::HUD_MS,
         }
@@ -185,6 +198,10 @@ impl Toast {
             Toast::TintLow => "Wallpaper Tint: 25%",
             Toast::TintMedium => "Wallpaper Tint: 45%",
             Toast::TintHigh => "Wallpaper Tint: 65%",
+            Toast::PortsFetching => "Getting ports ready",
+            Toast::PortsReady => "Ports are ready",
+            Toast::PortsFetchFailed => "Could not get ports ready",
+            Toast::PortsNeedWifi => "Ports need Wi-Fi once",
             Toast::Palette(p) => p.label(),
             Toast::Duplicate(_) => "",
         }

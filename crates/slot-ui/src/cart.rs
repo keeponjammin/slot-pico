@@ -124,6 +124,7 @@ const DS_LABEL: (u32, u32, u32, u32) = (DS_LABEL_X, DS_LABEL_Y, DS_LABEL_W, DS_L
 pub fn folder_gb_shell(cart: &Cart) -> Option<GbShell> {
     match cart.platform {
         Platform::Gba | Platform::Gbav | Platform::Pico8 => None,
+        Platform::Ports => None,
         #[cfg(feature = "nds")]
         Platform::Nds => None,
         Platform::Gb | Platform::Gbc => Some(match cart.shell.map(|c| c.outline) {
@@ -152,6 +153,8 @@ pub fn shelf_shape(cart: &Cart) -> (CartShape, bool) {
         #[cfg(feature = "nds")]
         (Platform::Nds, _) => CartShape::Gba,
         (Platform::Pico8, _) => CartShape::Pico8,
+        // Until ports have a mould of their own.
+        (Platform::Ports, _) => CartShape::Gba,
         (_, Some(Outline::Notched)) => CartShape::Gb(GbShell::Notched),
         (_, Some(Outline::Rounded)) => CartShape::Gb(GbShell::Rounded),
         _ => match slot_store::header_index::peek_gb_header(&cart.rom).flatten() {
@@ -167,6 +170,7 @@ pub fn shelf_shape(cart: &Cart) -> (CartShape, bool) {
 pub fn cart_shape(cart: &Cart) -> CartShape {
     match cart.platform {
         Platform::Pico8 => CartShape::Pico8,
+        Platform::Ports => CartShape::Gba,
         _ => gb_shell_of(cart).map_or(CartShape::Gba, CartShape::Gb),
     }
 }
@@ -175,6 +179,7 @@ pub fn cart_shape(cart: &Cart) -> CartShape {
 pub fn gb_shell_of(cart: &Cart) -> Option<GbShell> {
     match cart.platform {
         Platform::Gba | Platform::Gbav | Platform::Pico8 => None,
+        Platform::Ports => None,
         #[cfg(feature = "nds")]
         Platform::Nds => None,
         Platform::Gb | Platform::Gbc => Some(match cart.shell.map(|c| c.outline) {
@@ -272,6 +277,8 @@ pub fn seated_box(platform: Platform) -> (u32, u32) {
             (PICO8_SEATED_H * PICO8_CART_W + PICO8_CART_H / 2) / PICO8_CART_H,
             PICO8_SEATED_H,
         ),
+        // A port's cart is GBA-shaped until ports have a mould of their own.
+        Platform::Ports => (SEATED_W, SEATED_H),
     }
 }
 
@@ -282,6 +289,7 @@ pub fn cart_box(platform: Platform) -> (u32, u32) {
         Platform::Nds => Shape::Ds,
         Platform::Gb | Platform::Gbc => Shape::Gb(GbShell::Notched),
         Platform::Pico8 => Shape::Pico8,
+        Platform::Ports => Shape::Gba,
     });
     (s.w, s.h)
 }

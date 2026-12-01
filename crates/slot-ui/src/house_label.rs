@@ -25,6 +25,7 @@ pub fn size(platform: Platform) -> (u32, u32) {
         Platform::Nds => (DS_W, DS_H),
         Platform::Gb | Platform::Gbc => (GB_W, GB_H),
         Platform::Pico8 => crate::pico8_cart::PICO8_HOUSE_LABEL,
+        Platform::Ports => (W, H),
     }
 }
 

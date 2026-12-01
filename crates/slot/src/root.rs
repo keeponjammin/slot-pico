@@ -20,6 +20,7 @@ pub const DIRS: &[&str] = &[
     #[cfg(feature = "nds")]
     "Games/NDS",
     "Games/PICO8",
+    "Games/PORTS",
     "Guides",
     "Guides/GBA",
     "Guides/GBAV",
@@ -33,6 +34,7 @@ pub const DIRS: &[&str] = &[
     #[cfg(feature = "nds")]
     "Labels/NDS",
     "Labels/PICO8",
+    "Labels/PORTS",
     "Logs",
     "Overlays",
     "Overlays/GBA",
@@ -48,6 +50,7 @@ pub const DIRS: &[&str] = &[
     #[cfg(feature = "nds")]
     "Saves/NDS",
     "Saves/PICO8",
+    "Saves/PORTS",
     "States",
     "States/GBA",
     "States/GBAV",

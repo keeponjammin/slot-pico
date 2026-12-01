@@ -1255,6 +1255,11 @@ pub fn fetch_loaded_carts(
     added
 }
 
+/// The label a cart carries, as the PNG `write_labels` puts on the shelf.
+pub fn label_png(path: &Path) -> Option<Vec<u8>> {
+    encode_png(&label(path)?, LABEL, LABEL)
+}
+
 /// Writes a label PNG for every cart in `Games/PICO8` that has none in
 /// `Labels/PICO8`, so the shelf shows the art the cart carries.
 pub fn write_labels(root: &Path) {

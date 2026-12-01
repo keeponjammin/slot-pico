@@ -144,9 +144,14 @@ jobs:
           path: ${{ steps.package.outputs.zip }}
           if-no-files-found: error
 
+  # ports-runtime.zip, which slot downloads the first time Ports is opened.
+  ports:
+    needs: version
+    uses: ./.github/workflows/ports-runtime.yml
+
   publish:
     name: release
-    needs: [version, checks, build]
+    needs: [version, checks, build, ports]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -166,6 +171,10 @@ jobs:
         with:
           name: ${{ needs.build.outputs.zip }}
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: ports-runtime.zip
+
       - name: Write the notes and versions.json
         run: |
           set -eu
@@ -184,6 +193,6 @@ jobs:
       - name: Create the release
         run: |
           set -eu
-          gh release create "$TAG" "$ZIP" versions.json --repo "$GITHUB_REPOSITORY" \
+          gh release create "$TAG" "$ZIP" ports-runtime.zip versions.json --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --draft
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

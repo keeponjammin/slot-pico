@@ -6,3 +6,6 @@ cores/**/*.patch -text
 # These run under the device's /bin/sh. A CRLF checkout (Windows autocrlf) leaves a \r on the
 # shebang and on every command, and the frontend never starts.
 *.sh text eol=lf
+
+# The ports runtime's scripts are sourced by bash on the device, whatever their name.
+cores/ports-runtime/*.txt text eol=lf

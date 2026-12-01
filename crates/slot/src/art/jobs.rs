@@ -34,6 +34,8 @@ pub struct StudioArt {
     pub stem: String,
     pub real: Option<PathBuf>,
     pub logo: Option<PathBuf>,
+    /// The owner's newest screenshot of the cart, as it is in `Screenshots`.
+    pub shot: Option<PathBuf>,
     pub wheel: Option<PathBuf>,
     pub duplicates: bool,
     pub logo_worn: Option<[u8; 3]>,
@@ -626,12 +628,46 @@ pub fn studio_save(root: &Path, cart: &Cart, ground: Option<[u8; 3]>, look: Opti
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The printer's labels for a cart slot's art index does not know, from the
+/// card alone: the label the cart carries itself, unless the cart wears it
+/// already, and the owner's newest screenshot of it.
+pub fn studio_art_on_card(root: &Path, cart: &Cart) -> StudioArt {
+    let mut art = StudioArt {
+        stem: cart.stem.clone(),
+        ..StudioArt::default()
+    };
+    let worn = std::fs::read(make::label_path(root, cart)).ok();
+    if let Some(png) = crate::pico8::label_png(&cart.rom) {
+        if worn.as_deref() != Some(&png[..]) {
+            let out = root.join(make::STUDIO_CACHE).join("real.png");
+            let written = out
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| make::write_replacing(&out, &png));
+            match written {
+                Ok(()) => art.real = Some(out),
+                Err(e) => eprintln!("slot: studio: {}: {e}", out.display()),
+            }
+        }
+    }
+    art.shot = slot_store::ShotDir::new(root, cart.platform, &cart.stem)
+        .list()
+        .ok()
+        .and_then(|shots| shots.into_iter().next())
+        .map(|newest| newest.path);
+    art
+}
+
 fn studio_run(root: &Path, cart: &Cart) -> StudioArt {
     let failed = |e| StudioArt {
         stem: cart.stem.clone(),
         failed: Some(e),
         ..StudioArt::default()
     };
+    if crate::studio::prints_from_card(cart) {
+        let _ = std::fs::remove_dir_all(root.join(make::STUDIO_CACHE));
+        return studio_art_on_card(root, cart);
+    }
     if update::clock_is_wrong(update::now_unix()) {
         return failed(UpdateFail::Clock);
     }

@@ -10,25 +10,30 @@ pub enum Platform {
     #[cfg(feature = "nds")]
     Nds,
     Pico8,
+    /// PortMaster ports: scripts slot hands the device to, as it does the
+    /// owner's PICO-8, run with the runtime in `BIOS/PORTS`.
+    Ports,
 }
 
 impl Platform {
     #[cfg(not(feature = "nds"))]
-    pub const ALL: [Platform; 5] = [
+    pub const ALL: [Platform; 6] = [
         Platform::Gba,
         Platform::Gbav,
         Platform::Gbc,
         Platform::Gb,
         Platform::Pico8,
+        Platform::Ports,
     ];
     #[cfg(feature = "nds")]
-    pub const ALL: [Platform; 6] = [
+    pub const ALL: [Platform; 7] = [
         Platform::Nds,
         Platform::Gba,
         Platform::Gbav,
         Platform::Gbc,
         Platform::Gb,
         Platform::Pico8,
+        Platform::Ports,
     ];
 
     pub fn name(self) -> &'static str {
@@ -40,6 +45,7 @@ impl Platform {
             #[cfg(feature = "nds")]
             Platform::Nds => "Nintendo DS",
             Platform::Pico8 => "PICO-8",
+            Platform::Ports => "Ports",
         }
     }
 
@@ -52,6 +58,7 @@ impl Platform {
             #[cfg(feature = "nds")]
             Platform::Nds => "NDS",
             Platform::Pico8 => "PICO8",
+            Platform::Ports => "PORTS",
         }
     }
 
@@ -69,6 +76,7 @@ impl Platform {
             #[cfg(feature = "nds")]
             Platform::Nds => &["nds"],
             Platform::Pico8 => &["p8", "p8.png"],
+            Platform::Ports => &["sh"],
         }
     }
 
@@ -79,6 +87,8 @@ impl Platform {
             #[cfg(feature = "nds")]
             Platform::Nds => (256, 192),
             Platform::Pico8 => (128, 128),
+            // A port draws the panel itself: slot never shows its picture.
+            Platform::Ports => (640, 480),
         }
     }
 

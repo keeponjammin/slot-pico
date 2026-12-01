@@ -63,6 +63,7 @@ fn platform_byte(platform: Platform) -> u8 {
         Platform::Gbc => 2,
         Platform::Gba | Platform::Gbav => 3,
         Platform::Pico8 => 0,
+        Platform::Ports => 0,
         #[cfg(feature = "nds")]
         Platform::Nds => 0,
     }

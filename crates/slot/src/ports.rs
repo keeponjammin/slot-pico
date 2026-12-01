@@ -1,0 +1,607 @@
+//! PortMaster ports: games packed as a bash script with their files, which
+//! slot hands the device to, as it does the owner's PICO-8.
+//!
+//! A port's script lies in `Games/PORTS`, beside the folder it runs from,
+//! and the runtime ports need on BaseOS (bash, a 64-bit SDL2, PortMaster's
+//! own files and slot's `control.txt` for them) in `BIOS/PORTS`. The
+//! runtime is built by `cores/ports-runtime`.
+//!
+//! slot's own shortcuts keep working while a port plays: a port draws the
+//! whole screen and plays its own sound, so slot sets the volume on the
+//! codec's line out, and blue light and dim on the display engine, which
+//! tints whatever is on the panel.
+
+use std::path::{Path, PathBuf};
+
+use slot_store::{BLUE_LIGHT_MAX, VOLUME_MAX};
+
+/// The shelf's name in `Games`, `Labels` and `Saves`.
+pub const PLATFORM_DIR: &str = "PORTS";
+
+/// Where the runtime ports need is unpacked.
+pub fn runtime_dir(root: &Path) -> PathBuf {
+    crate::root::bios_dir(root).join(PLATFORM_DIR)
+}
+
+/// Where ports and their scripts are put.
+pub fn ports_dir(root: &Path) -> PathBuf {
+    root.join("Games").join(PLATFORM_DIR)
+}
+
+/// A port's `$HOME`, where some keep their settings.
+pub fn home_dir(root: &Path) -> PathBuf {
+    crate::root::saves_dir(root).join(PLATFORM_DIR)
+}
+
+/// The bash every port runs with.
+pub fn bash(root: &Path) -> PathBuf {
+    runtime_dir(root).join("bin").join("bash")
+}
+
+/// Whether the runtime is on the card, so a port can run.
+pub fn installed(root: &Path) -> bool {
+    bash(root).is_file()
+        && runtime_dir(root)
+            .join("PortMaster")
+            .join("control.txt")
+            .is_file()
+}
+
+/// What a port runs with, besides slot's own environment: what the
+/// runtime's `control.txt` takes from slot.
+pub fn environment(root: &Path, mappings: &[String], pads: &str) -> Vec<(&'static str, String)> {
+    let mut env = vec![
+        ("SLOT_ROOT", root.display().to_string()),
+        // Ports look for PortMaster in $XDG_DATA_HOME/PortMaster.
+        ("XDG_DATA_HOME", runtime_dir(root).display().to_string()),
+        ("HOME", home_dir(root).display().to_string()),
+        ("SDL_GAMECONTROLLERCONFIG", mappings.join("\n")),
+    ];
+    if !pads.is_empty() {
+        env.push(("SDL_JOYSTICK_DEVICE", pads.to_string()));
+    }
+    env
+}
+
+/// The codec's line out runs 0 to 31: 31 is 0 dB, each step 1.5 dB down,
+/// and 0 is silence.
+pub const LINEOUT_MAX: u8 = 31;
+const LINEOUT_DB_STEP: f32 = 1.5;
+
+/// slot's output volume, 0 to 100, as a step of the line out. slot plays
+/// its own games at (volume / 100)^2, so the line out takes the same curve
+/// in decibels: 40 log10(volume / 100).
+pub fn lineout_step(volume: u8) -> u8 {
+    if volume == 0 {
+        return 0;
+    }
+    let v = f32::from(volume.min(VOLUME_MAX)) / f32::from(VOLUME_MAX);
+    let db = 40.0 * v.log10();
+    let step = f32::from(LINEOUT_MAX) + db / LINEOUT_DB_STEP;
+    step.round().clamp(1.0, f32::from(LINEOUT_MAX)) as u8
+}
+
+/// The display engine's colour temperature, -256 to 256, warmer above 0.
+pub const COLOUR_TEMPERATURE_MAX: i32 = 256;
+
+/// slot's blue light filter as the display engine's colour temperature:
+/// none at 0, the warmest the engine goes at slot's warmest.
+pub fn colour_temperature(blue_light: u8) -> i32 {
+    i32::from(blue_light.min(BLUE_LIGHT_MAX)) * COLOUR_TEMPERATURE_MAX / i32::from(BLUE_LIGHT_MAX)
+}
+
+/// The display engine's brightness, 0 to 100, as BaseOS leaves it.
+pub const ENHANCE_BRIGHT_NORMAL: u8 = 50;
+
+/// slot's dim steps below the lowest backlight as the display engine's
+/// brightness: slot dims its own games by the same gain.
+pub fn enhance_bright(dim: u8) -> u8 {
+    (f32::from(ENHANCE_BRIGHT_NORMAL) * slot_gfx::dim_gain(dim)).round() as u8
+}
+
+/// The runtime's zip, as every release of the fork carries it.
+pub const RUNTIME_ZIP: &str = "ports-runtime.zip";
+const RELEASES: &str = "https://github.com/keeponjammin/slot-pico/releases";
+
+/// Where to get the runtime for slot `version`: its own release's, then the
+/// newest release's, for a slot built between releases.
+pub fn runtime_urls(version: &str) -> [String; 2] {
+    [
+        format!("{RELEASES}/download/v{version}/{RUNTIME_ZIP}"),
+        format!("{RELEASES}/latest/download/{RUNTIME_ZIP}"),
+    ]
+}
+
+/// Unpacks the runtime's zip, whose every entry lies in `BIOS/PORTS`, into
+/// `BIOS/PORTS.part`, and only once that is whole puts it in place of
+/// `BIOS/PORTS`: a card pulled halfway never holds half a runtime. Returns
+/// how many files it wrote.
+pub fn unpack_runtime(root: &Path, zip: &[u8]) -> Result<usize, String> {
+    use std::io::Write as _;
+
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(zip)).map_err(|e| format!("not a zip: {e}"))?;
+    let dir = runtime_dir(root);
+    let part = dir.with_extension("part");
+    let _ = std::fs::remove_dir_all(&part);
+    let prefix = Path::new("BIOS").join(PLATFORM_DIR);
+    let mut files = 0;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| format!("entry {i}: {e}"))?;
+        let Some(name) = entry.enclosed_name() else {
+            return Err(format!("{}: not a plain path", entry.name()));
+        };
+        // `BIOS/` itself, as zip lists it.
+        if entry.is_dir() && prefix.starts_with(&name) {
+            continue;
+        }
+        let Ok(rest) = name.strip_prefix(&prefix) else {
+            return Err(format!("{}: not in {}", name.display(), prefix.display()));
+        };
+        let out = part.join(rest);
+        let io = |e: std::io::Error| format!("{}: {e}", out.display());
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).map_err(io)?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(io)?;
+        }
+        let mut file = std::fs::File::create(&out).map_err(io)?;
+        std::io::copy(&mut entry, &mut file).map_err(io)?;
+        file.flush().map_err(io)?;
+        files += 1;
+    }
+    let whole = part.join("bin").join("bash").is_file()
+        && part.join("PortMaster").join("control.txt").is_file();
+    if !whole {
+        let _ = std::fs::remove_dir_all(&part);
+        return Err("the zip holds no ports runtime".into());
+    }
+    let old = dir.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
+    if dir.exists() {
+        std::fs::rename(&dir, &old).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::rename(&part, &dir).map_err(|e| format!("{}: {e}", part.display()))?;
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(files)
+}
+
+/// Getting the runtime, on a thread of its own: download, then unpack.
+pub struct Fetch {
+    job: Option<std::thread::JoinHandle<Result<usize, String>>>,
+}
+
+impl Fetch {
+    pub fn start(root: PathBuf) -> Fetch {
+        let job = std::thread::Builder::new()
+            .name("slot-ports-runtime".into())
+            .spawn(move || fetch_runtime(&root))
+            .map_err(|e| eprintln!("slot: ports: {e}"))
+            .ok();
+        Fetch { job }
+    }
+
+    /// How it went, once it has: the files unpacked, or why not.
+    pub fn finished(&mut self) -> Option<Result<usize, String>> {
+        if self.job.as_ref().is_some_and(|j| !j.is_finished()) {
+            return None;
+        }
+        Some(match self.job.take() {
+            Some(job) => job
+                .join()
+                .unwrap_or_else(|_| Err("the download stopped".into())),
+            None => Err("the download did not start".into()),
+        })
+    }
+}
+
+fn fetch_runtime(root: &Path) -> Result<usize, String> {
+    use crate::update;
+
+    // The release is on HTTPS, which a clock years out cannot check.
+    if update::clock_is_wrong(update::now_unix()) {
+        return Err("the clock is wrong".into());
+    }
+    update::wait_online().map_err(|e| format!("offline: {e:?}"))?;
+    let version = crate::build_info::Build::current().version;
+    let mut why = String::new();
+    for url in runtime_urls(version) {
+        eprintln!("slot: ports: getting the runtime from {url}");
+        match update::fetch(&url, update::DOWNLOAD_TIMEOUT, &mut |_| {}) {
+            Ok(zip) => {
+                let files = unpack_runtime(root, &zip)?;
+                eprintln!("slot: ports: runtime unpacked, {files} files");
+                return Ok(files);
+            }
+            Err(e) => why = format!("{url}: {e:?}"),
+        }
+    }
+    Err(why)
+}
+
+#[cfg(unix)]
+pub use runner::play;
+
+#[cfg(unix)]
+mod runner {
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::unix::io::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use slot_input::{Action, Btn, Gestures, Millis, RawEvent};
+    use slot_power::Platform as _;
+    use slot_store::SlotState;
+
+    use super::*;
+    use crate::input::evdev::{decode, Hat, Keymap, EVENT_BYTES, EV_SW, SW_LID};
+    use crate::pico8_hud::{output_volume, Levels};
+
+    const DEV: &str = "/dev/input";
+    const SYS: &str = "/sys/class/input";
+    const PSY: &str = "/sys/class/power_supply";
+    const DISP: &str = "/sys/class/disp/disp/attr";
+    const LINEOUT: &str = "lineout volume";
+    /// How long a port has to quit once asked, before it is killed.
+    const QUIT_GRACE: Duration = Duration::from_secs(3);
+    const SAVE_AFTER_MS: Millis = 1000;
+
+    /// Plays the port `script` and returns once it has quit, with the line
+    /// out and the display engine as they were. False when it did not start.
+    pub fn play(root: &Path, script: &Path) -> bool {
+        if !installed(root) {
+            eprintln!("slot: ports: no runtime in {}", runtime_dir(root).display());
+            return false;
+        }
+        let _ = std::fs::create_dir_all(home_dir(root));
+        let keymap = Keymap::of_system();
+        let mappings = crate::pico8::controller_mappings(keymap, Path::new(DEV), Path::new(SYS));
+        let pads = crate::pico8::joystick_devices(keymap, Path::new(DEV), Path::new(SYS));
+        let mut platform = slot_power::DevicePlatform::new(root.to_path_buf());
+        let mut state = slot_store::read_slot_state(root);
+        let screen = Screen::take();
+        let sound = Sound::take();
+        screen.apply(&state);
+        sound.apply(&state, platform.headphones());
+
+        let mut command = Command::new(bash(root));
+        command
+            .arg(script)
+            .current_dir(ports_dir(root))
+            .env_remove("LD_PRELOAD")
+            .env_remove("LD_LIBRARY_PATH")
+            .envs(environment(root, &mappings, &pads))
+            .stdin(Stdio::null())
+            // Its own group, so sleep, waking and quitting reach the game
+            // and gptokeyb as well as the script.
+            .process_group(0);
+        if let Some(log) = log_file(root) {
+            if let Ok(err) = log.try_clone() {
+                command.stderr(err);
+            }
+            command.stdout(log);
+        }
+        eprintln!("slot: ports: {}", script.display());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                eprintln!("slot: ports: {}: {e}", bash(root).display());
+                screen.restore();
+                sound.restore();
+                return false;
+            }
+        };
+        let pgid = child.id() as libc::pid_t;
+        let status = watch(
+            &mut child,
+            pgid,
+            keymap,
+            &mut platform,
+            root,
+            &mut state,
+            &screen,
+            &sound,
+        );
+        // gptokeyb and whatever else the script left running go with it.
+        signal(pgid, libc::SIGCONT);
+        signal(pgid, libc::SIGTERM);
+        std::thread::sleep(Duration::from_millis(100));
+        signal(pgid, libc::SIGKILL);
+        eprintln!("slot: ports: exited {status}");
+        screen.restore();
+        sound.restore();
+        platform.set_backlight(state.brightness + 1);
+        save_state(root, &state);
+        true
+    }
+
+    /// Where a port's output goes: `Logs/ports.log`, last game only.
+    fn log_file(root: &Path) -> Option<File> {
+        let logs = crate::root::logs_dir(root);
+        let _ = std::fs::create_dir_all(&logs);
+        File::create(logs.join("ports.log"))
+            .map_err(|e| eprintln!("slot: ports: log: {e}"))
+            .ok()
+    }
+
+    fn signal(pgid: libc::pid_t, sig: libc::c_int) {
+        unsafe { libc::kill(-pgid, sig) };
+    }
+
+    /// Waits for the port, reading the buttons it leaves alone, as the
+    /// runner of the owner's PICO-8 does: holding MENU asks it to quit,
+    /// POWER and the lid stop it with the screen off, and the volume keys
+    /// and the brightness and blue light shortcuts work as in slot.
+    #[allow(clippy::too_many_arguments)]
+    fn watch(
+        child: &mut Child,
+        pgid: libc::pid_t,
+        keymap: Keymap,
+        platform: &mut slot_power::DevicePlatform,
+        root: &Path,
+        state: &mut SlotState,
+        screen: &Screen,
+        sound: &Sound,
+    ) -> i32 {
+        let nodes: Vec<PathBuf> = keymap.pick_devices(Path::new(DEV), Path::new(SYS));
+        let files: Vec<File> = nodes.iter().filter_map(|n| File::open(n).ok()).collect();
+        for f in &files {
+            set_nonblocking(f);
+        }
+        let mut hats: Vec<Hat> = files.iter().map(|_| Hat::new(keymap)).collect();
+        let hall = crate::input::device::find_hall(Path::new(PSY));
+        let mut lid_shut: Option<bool> = None;
+        let mut sleep = Sleep {
+            pgid,
+            asleep: false,
+        };
+        let mut gestures = Gestures::new();
+        gestures.set_entries(
+            crate::input::Table::new(
+                &slot_store::read_controls(root),
+                &slot_store::read_shortcuts(root),
+                &slot_store::read_carousel(root),
+            )
+            .entries(),
+        );
+        let mut levels = Levels::default();
+        let mut unsaved: Option<Millis> = None;
+        let mut quitting: Option<Instant> = None;
+        let began = Instant::now();
+        let mut buf = [0u8; EVENT_BYTES * 16];
+        loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                return status.code().unwrap_or(-1);
+            }
+            if let Some(at) = quitting {
+                if at.elapsed() > QUIT_GRACE {
+                    eprintln!("slot: ports: did not quit, killing it");
+                    signal(pgid, libc::SIGKILL);
+                }
+            }
+            if let Some(shut) = hall.as_deref().and_then(read_hall) {
+                if lid_moved(&mut lid_shut, shut) {
+                    sleep.set(shut, platform, state);
+                }
+            }
+            let mut fds: Vec<libc::pollfd> = files
+                .iter()
+                .map(|f| libc::pollfd {
+                    fd: f.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 50) };
+            let now = began.elapsed().as_millis() as Millis;
+            let mut actions = gestures.tick(now);
+            for (i, fd) in fds.iter().enumerate().filter(|_| ready > 0) {
+                if fd.revents & libc::POLLIN == 0 {
+                    continue;
+                }
+                let Ok(read) = (&files[i]).read(&mut buf) else {
+                    continue;
+                };
+                for ev in buf[..read].chunks_exact(EVENT_BYTES).filter_map(decode) {
+                    if ev.kind == EV_SW && ev.code == SW_LID {
+                        let shut = ev.value != 0;
+                        if lid_moved(&mut lid_shut, shut) {
+                            sleep.set(shut, platform, state);
+                        }
+                        continue;
+                    }
+                    let raws = match hats[i].takes(ev) {
+                        true => hats[i].feed(ev),
+                        false => keymap.to_raw(ev).into_iter().collect(),
+                    };
+                    for raw in raws {
+                        if raw == RawEvent::Down(Btn::Power) {
+                            sleep.set(!sleep.asleep, platform, state);
+                            continue;
+                        }
+                        actions.extend(gestures.feed(raw, now));
+                    }
+                }
+            }
+            if let Some(at) = unsaved {
+                if now.saturating_sub(at) >= SAVE_AFTER_MS {
+                    save_state(root, state);
+                    unsaved = None;
+                }
+            }
+            if sleep.asleep || quitting.is_some() {
+                continue;
+            }
+            for action in actions {
+                if action == Action::Eject {
+                    eprintln!("slot: ports: back to slot");
+                    signal(pgid, libc::SIGTERM);
+                    quitting = Some(Instant::now());
+                    break;
+                }
+                let headphones = platform.headphones();
+                if levels.act(state, headphones, action, now).is_some() {
+                    platform.set_backlight(state.brightness + 1);
+                    screen.apply(state);
+                    sound.apply(state, headphones);
+                    unsaved = Some(now);
+                }
+            }
+        }
+    }
+
+    /// The port asleep: stopped, all of its group, with the screen off.
+    struct Sleep {
+        pgid: libc::pid_t,
+        asleep: bool,
+    }
+
+    impl Sleep {
+        fn set(
+            &mut self,
+            asleep: bool,
+            platform: &mut slot_power::DevicePlatform,
+            state: &SlotState,
+        ) {
+            if asleep == self.asleep {
+                return;
+            }
+            self.asleep = asleep;
+            eprintln!("slot: ports: {}", if asleep { "sleep" } else { "wake" });
+            match asleep {
+                true => {
+                    signal(self.pgid, libc::SIGSTOP);
+                    platform.set_backlight(0);
+                }
+                false => {
+                    platform.set_backlight(state.brightness + 1);
+                    signal(self.pgid, libc::SIGCONT);
+                }
+            }
+        }
+    }
+
+    fn save_state(root: &Path, state: &SlotState) {
+        if let Err(e) = slot_store::write_slot_state(root, state) {
+            eprintln!("slot: ports: could not save volume and brightness: {e}");
+        }
+    }
+
+    /// The SP-style hall sensor: 0 is shut, 1 is open.
+    fn read_hall(path: &Path) -> Option<bool> {
+        match std::fs::read_to_string(path).ok()?.trim() {
+            "0" => Some(true),
+            "1" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Whether the lid has moved since it was last seen; shut when first
+    /// seen counts too.
+    fn lid_moved(seen: &mut Option<bool>, shut: bool) -> bool {
+        let was = seen.replace(shut);
+        was.is_some_and(|w| w != shut) || (was.is_none() && shut)
+    }
+
+    fn set_nonblocking(file: &File) {
+        let fd = file.as_raw_fd();
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+
+    /// The display engine's colour temperature and brightness, as they were
+    /// before the port, put back after it.
+    struct Screen {
+        temperature: Option<String>,
+        bright: Option<String>,
+    }
+
+    impl Screen {
+        fn take() -> Screen {
+            Screen {
+                temperature: read_attr("color_temperature"),
+                bright: read_attr("enhance_bright"),
+            }
+        }
+
+        fn apply(&self, state: &SlotState) {
+            write_attr(
+                "color_temperature",
+                &colour_temperature(state.blue_light).to_string(),
+            );
+            write_attr("enhance_bright", &enhance_bright(state.dim).to_string());
+        }
+
+        fn restore(&self) {
+            if let Some(t) = &self.temperature {
+                write_attr("color_temperature", t);
+            }
+            if let Some(b) = &self.bright {
+                write_attr("enhance_bright", b);
+            }
+        }
+    }
+
+    /// The first number in a display engine attribute: `enhance_bright`
+    /// reads back as "50 50".
+    fn read_attr(name: &str) -> Option<String> {
+        let text = std::fs::read_to_string(Path::new(DISP).join(name)).ok()?;
+        text.split_whitespace().next().map(str::to_string)
+    }
+
+    fn write_attr(name: &str, value: &str) {
+        if let Err(e) = std::fs::write(Path::new(DISP).join(name), value) {
+            eprintln!("slot: ports: {name}: {e}");
+        }
+    }
+
+    /// The codec's line out, as it was before the port, put back after it.
+    struct Sound {
+        lineout: Option<u8>,
+    }
+
+    impl Sound {
+        fn take() -> Sound {
+            let read = Command::new("amixer").args(["sget", LINEOUT]).output();
+            let lineout = read
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|text| parse_lineout(&text));
+            Sound { lineout }
+        }
+
+        fn apply(&self, state: &SlotState, headphones: bool) {
+            set_lineout(lineout_step(output_volume(state, headphones)));
+        }
+
+        fn restore(&self) {
+            if let Some(step) = self.lineout {
+                set_lineout(step);
+            }
+        }
+    }
+
+    fn set_lineout(step: u8) {
+        let set = Command::new("amixer")
+            .args(["-q", "sset", LINEOUT, &step.to_string()])
+            .status();
+        if !set.is_ok_and(|s| s.success()) {
+            eprintln!("slot: ports: could not set the line out to {step}");
+        }
+    }
+
+    /// The step in `amixer sget` output: "  Mono: 31 [100%]".
+    fn parse_lineout(text: &str) -> Option<u8> {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix("Mono:"))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|n| n.parse().ok())
+    }
+}

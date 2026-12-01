@@ -1,0 +1,42 @@
+name: ports runtime
+
+# Builds ports-runtime.zip, what PortMaster ports need on BaseOS: a download
+# of its own, which slot fetches the first time Ports is opened. Runs on pull
+# requests that change it, and for every release (release.yml calls it).
+# Built on Ubuntu 22.04, whose glibc is BaseOS's, on an aarch64 runner, so
+# nothing is cross-compiled.
+
+on:
+  pull_request:
+    paths:
+      - cores/ports-runtime/**
+      - cores/sdl2/**
+      - .github/workflows/ports-runtime.yml
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ports runtime
+    runs-on: ubuntu-24.04-arm
+    container: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the compiler, cmake and the ALSA headers
+        run: |
+          set -eu
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            gcc libc6-dev binutils cmake make patch ca-certificates curl zip unzip libasound2-dev
+
+      - name: Build ports-runtime.zip
+        run: CROSS= sh cores/ports-runtime/build.sh ports-runtime.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ports-runtime.zip
+          path: ports-runtime.zip
+          if-no-files-found: error

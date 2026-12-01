@@ -23,6 +23,7 @@ pub struct PreviewJob {
     pub marker: bool,
     pub real: Option<PathBuf>,
     pub logo: Option<PathBuf>,
+    pub shot: Option<PathBuf>,
     pub wheel: Option<PathBuf>,
     pub existing: Option<PathBuf>,
     pub look: Option<crate::art::index::Look>,
@@ -92,6 +93,9 @@ pub fn build(job: PreviewJob, cache: &mut Cache) -> StudioFaces {
     for (kind, path) in [
         (LabelKind::Existing, worn.unwrap_or(&None)),
         (LabelKind::Real, &job.real),
+        // A screenshot is cropped to the label as any art is: a square
+        // label takes the middle of the screen, where PICO-8's is.
+        (LabelKind::Shot, &job.shot),
     ] {
         let Some(path) = path else { continue };
         if let std::collections::hash_map::Entry::Vacant(slot) = cache.covers.entry((kind, size)) {
