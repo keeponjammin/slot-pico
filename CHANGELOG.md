@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changing the shader in the menu over your own copy of PICO-8 now shows the new look on the game under the menu straight away, instead of only once you resume.
+
 ## [1.16.0.8]
 
 - A new Glass shader for PICO-8, on fake-08 and on your own PICO-8 alike. PICO-8's black turns into clear glass over a dark, grainy board, and every pixel floats above it, casting a soft shadow down and to the right. Pick it under Settings → Screen → PICO-8 → Shader, or from the menu while you play.

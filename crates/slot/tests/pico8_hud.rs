@@ -184,6 +184,43 @@ fn the_shared_file_is_laid_out_as_the_shim_reads_it() {
     assert!(!path.exists(), "the file outlived the runner");
 }
 
+#[cfg(unix)]
+#[test]
+fn the_shim_hands_slot_pico8s_screen_and_where_it_goes() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    use slot::pico8_hud::{layout, Shared};
+    let d = tempfile::TempDir::new().unwrap();
+    let path = d.path().join("hud");
+    let shared = Shared::create(&path).unwrap();
+    assert_eq!(shared.screen(), None, "nothing until the shim has put one");
+    // As the shim writes it: the screen after the strip, its place, then
+    // an even sequence.
+    let side = layout::SCREEN as usize;
+    let screen: Vec<u8> = (0..side * side * 4).map(|i| (i % 251) as u8).collect();
+    let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let put_word = |f: &mut std::fs::File, i: usize, v: u32| {
+        f.seek(SeekFrom::Start((i * 4) as u64)).unwrap();
+        f.write_all(&v.to_le_bytes()).unwrap();
+    };
+    put_word(&mut f, layout::W_SCREEN_SEQ, 1);
+    f.seek(SeekFrom::Start(layout::SCREEN_AT as u64)).unwrap();
+    f.write_all(&screen).unwrap();
+    for (i, v) in [80i32, -2, 480, 480].into_iter().enumerate() {
+        put_word(&mut f, layout::W_SCREEN_PLACE + i, v as u32);
+    }
+    f.flush().unwrap();
+    assert_eq!(shared.screen(), None, "taken mid-write");
+    put_word(&mut f, layout::W_SCREEN_SEQ, 2);
+    f.flush().unwrap();
+    assert_eq!(shared.screen(), Some((screen, [80, -2, 480, 480])));
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len() as usize,
+        layout::LEN
+    );
+    const { assert!((layout::W_SCREEN_PLACE + 4) * 4 <= layout::HEADER) };
+}
+
 #[test]
 fn blue_light_steps_from_0_to_9_and_shows_its_own_bar() {
     let (mut l, mut s) = (Levels::default(), state(50));

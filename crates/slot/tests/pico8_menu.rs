@@ -1,4 +1,7 @@
-use slot::pico8_menu::{frame_rgba, hidden, next_shader, shader_value, Menu, Step, ROWS};
+use slot::pico8_menu::{
+    effect_of, frame_rgba, hidden, next_shader, place_on, shader_value, still_of, still_source,
+    Menu, Step, ROWS, SHADERS,
+};
 use slot_input::{Action, Btn, Context, Gestures, RawEvent, MENU_HOLD_MS};
 use slot_ui::QuickRow;
 
@@ -257,4 +260,64 @@ fn the_untinted_frame_is_the_frame_untinted() {
         slot::pico8_menu::frame_rgba_untinted(&fb, stride, 3, w, h, [1.0; 3]),
         None
     );
+}
+
+#[test]
+fn each_of_pico8s_shaders_has_the_compositors_look() {
+    use slot_gfx::ScreenEffect;
+    use slot_store::Shader;
+    let looks: Vec<_> = SHADERS.iter().map(|s| effect_of(*s)).collect();
+    for (shader, effect) in SHADERS.iter().zip(&looks) {
+        let want = match shader {
+            Shader::Off => ScreenEffect::None,
+            Shader::Crt => ScreenEffect::Crt,
+            Shader::Grid => ScreenEffect::Grid,
+            Shader::Shimmerless => ScreenEffect::Shimmerless,
+            Shader::Glass => ScreenEffect::Glass,
+            other => panic!("{other:?} is not one of PICO-8's"),
+        };
+        assert_eq!(*effect, want, "{shader:?}");
+    }
+}
+
+#[test]
+fn pico8s_screen_sits_in_the_middle_of_a_still_as_fake08s_does() {
+    let (w, h) = (slot_gfx::SRC_W as usize, slot_gfx::SRC_H as usize);
+    let mut screen = vec![0u8; 128 * 128 * 4];
+    screen[..4].copy_from_slice(&[1, 2, 3, 255]);
+    let last = screen.len() - 4;
+    screen[last..].copy_from_slice(&[4, 5, 6, 255]);
+    let still = still_of(&screen).unwrap();
+    assert_eq!(still.len(), w * h * 4);
+    let [x, y, sw, sh] = still_source();
+    let (x0, y0) = (
+        (x * w as f32).round() as usize,
+        (y * h as f32).round() as usize,
+    );
+    assert_eq!(
+        ((sw * w as f32).round(), (sh * h as f32).round()),
+        (128.0, 128.0)
+    );
+    assert_eq!((x0, y0), ((w - 128) / 2, (h - 128) / 2));
+    let at = |px: usize, py: usize| &still[(py * w + px) * 4..][..4];
+    assert_eq!(at(x0, y0), [1, 2, 3, 255]);
+    assert_eq!(at(x0 + 127, y0 + 127), [4, 5, 6, 255]);
+    assert_eq!(at(0, 0), [0, 0, 0, 255], "black around it");
+    assert_eq!(still_of(&screen[4..]), None);
+}
+
+#[test]
+fn pico8s_screen_is_drawn_again_only_where_it_is_on_the_panel() {
+    let panel = (640, 480);
+    assert_eq!(
+        place_on([80, 0, 480, 480], panel),
+        Some([80.0, 0.0, 480.0, 480.0])
+    );
+    assert_eq!(
+        place_on([-10, -10, 700, 500], panel),
+        Some([-10.0, -10.0, 700.0, 500.0])
+    );
+    assert_eq!(place_on([640, 0, 480, 480], panel), None);
+    assert_eq!(place_on([0, 0, 0, 480], panel), None);
+    assert_eq!(place_on([-480, 0, 480, 480], panel), None);
 }

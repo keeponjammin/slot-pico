@@ -2143,6 +2143,9 @@ mod runner {
                         o.set_backdrop(s);
                         o.seat(root, state);
                         o.set_status(platform.battery(), state.battery_display, &clock_text(state));
+                        // PICO-8's own screen, for showing a change of look
+                        // under the menu at once rather than on resuming.
+                        o.set_screen(shared.and_then(Shared::screen), state.shader_pico8);
                         o.set_shader(state.shader_pico8);
                         let ready = asked.elapsed();
                         if let Some(row) = menu.row() {

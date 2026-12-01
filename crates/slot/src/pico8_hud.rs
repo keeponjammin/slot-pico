@@ -204,13 +204,18 @@ pub fn premultiplied(over_black: &[u8], over_white: &[u8]) -> Vec<u8> {
 }
 
 /// The file the shim reads, laid out as cores/pico8-sdl/sdl_init.c's
-/// `struct hud`: ten little-endian words, then the strip.
+/// `struct hud`: fifteen little-endian words, the strip, then PICO-8's
+/// screen.
 pub mod layout {
     pub const MAGIC: u32 = 0x4448_4c53;
     pub const HEADER: usize = 64;
     pub const MAX_W: u32 = 1024;
     pub const MAX_H: u32 = 128;
-    pub const LEN: usize = HEADER + (MAX_W * MAX_H * 4) as usize;
+    /// Where PICO-8's screen goes, after the strip: `SCREEN` by `SCREEN`
+    /// RGBA, as PICO-8 last put it in its texture, before any look or tint.
+    pub const SCREEN_AT: usize = HEADER + (MAX_W * MAX_H * 4) as usize;
+    pub const SCREEN: u32 = 128;
+    pub const LEN: usize = SCREEN_AT + (SCREEN * SCREEN * 4) as usize;
     pub const W_MAGIC: usize = 0;
     /// Odd while the strip is being written.
     pub const W_SEQ: usize = 1;
@@ -230,6 +235,12 @@ pub mod layout {
     pub const SHADER_GRID: u32 = 2;
     pub const SHADER_SHIMMERLESS: u32 = 3;
     pub const SHADER_GLASS: u32 = 4;
+    /// Written by the shim: 0 until it has put PICO-8's screen at
+    /// `SCREEN_AT`, odd while it does.
+    pub const W_SCREEN_SEQ: usize = 10;
+    /// Written by the shim: where that screen goes in the window, in window
+    /// pixels from the top left, as x, y, width and height (signed).
+    pub const W_SCREEN_PLACE: usize = 11;
 
     /// The word for `shader`. Any other draws as Off.
     pub fn shader_word(shader: slot_store::Shader) -> u32 {
@@ -338,6 +349,30 @@ mod shared {
 
         pub fn hide(&self) {
             self.word(W_SHOWN).store(0, Ordering::Release);
+        }
+
+        /// PICO-8's screen as the shim last saw it go into its texture,
+        /// `SCREEN` by `SCREEN` RGBA without any look or tint, and where it
+        /// goes in the window. `None` before the shim has put one there, or
+        /// when it was writing one (PICO-8 stopped mid-frame).
+        pub fn screen(&self) -> Option<(Vec<u8>, [i32; 4])> {
+            let seq = self.word(W_SCREEN_SEQ);
+            let before = seq.load(Ordering::Acquire);
+            if before == 0 || before % 2 == 1 {
+                return None;
+            }
+            let len = (SCREEN * SCREEN * 4) as usize;
+            let mut rgba = vec![0u8; len];
+            unsafe {
+                std::ptr::copy_nonoverlapping(self.base.add(SCREEN_AT), rgba.as_mut_ptr(), len);
+            }
+            let place =
+                [0, 1, 2, 3].map(|i| self.word(W_SCREEN_PLACE + i).load(Ordering::Relaxed) as i32);
+            fence(Ordering::Acquire);
+            if seq.load(Ordering::Relaxed) != before || place[2] <= 0 || place[3] <= 0 {
+                return None;
+            }
+            Some((rgba, place))
         }
     }
 

@@ -29,6 +29,11 @@
  *   shim keeps its own copy of what PICO-8 has under the strip, learns from
  *   each frame which of those pixels PICO-8 changed, and writes that copy
  *   back once the HUD has faded.
+ * - SDL_UpdateTexture, SDL_LockTexture and SDL_UnlockTexture: PICO-8's
+ *   screen, as it puts it in its texture, is copied into the file with
+ *   where it goes in the window. slot stops PICO-8 for its menu and draws
+ *   that copy again under the menu with whichever look is chosen there, so
+ *   a change of look shows at once, not only once PICO-8 carries on.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -81,7 +86,18 @@ struct hud {
 	volatile uint32_t w, h;   /* the strip, premultiplied RGBA, top down */
 	volatile uint32_t gain[3]; /* slot's screen tint, 65535 is 1 */
 	volatile uint32_t shader; /* SHADER_*, the look PICO-8's screen gets */
+	/* Written here, read by slot's menu: */
+	volatile uint32_t screen_seq; /* 0 until PICO-8's screen is at SCREEN_AT, odd while written */
+	volatile int32_t screen_place[4]; /* where it goes, window pixels: x, y, w, h */
 };
+
+/* PICO-8's screen in the file, after the strip: 128x128 RGBA, as PICO-8
+ * put it in its texture, before any look or tint. */
+#define HUD_MAX_W 1024
+#define HUD_MAX_H 128
+#define SCREEN_SIDE 128
+#define SCREEN_AT (HUD_HEADER + HUD_MAX_W * HUD_MAX_H * 4)
+#define SCREEN_BYTES (SCREEN_SIDE * SCREEN_SIDE * 4)
 
 #define SHADER_OFF 0u
 #define SHADER_CRT 1u
@@ -92,6 +108,9 @@ struct hud {
 #define GAIN_ONE 65535u
 
 static struct hud *hud;
+/* Whether the file is mapped to be written, and long enough to take
+ * PICO-8's screen: a slot older than this shim has it shorter. */
+static int hud_takes_screen;
 
 /* A gain as an 8-bit factor, the way SDL's colour modulation takes it. */
 static uint8_t gain8(int i)
@@ -111,11 +130,16 @@ static struct hud *shared(void)
 	const char *path = getenv("SLOT_PICO8_HUD");
 	if (!path)
 		return NULL;
-	int fd = open(path, O_RDONLY);
+	int prot = PROT_READ | PROT_WRITE;
+	int fd = open(path, O_RDWR);
+	if (fd < 0) {
+		prot = PROT_READ;
+		fd = open(path, O_RDONLY);
+	}
 	if (fd < 0)
 		return NULL;
 	off_t len = lseek(fd, 0, SEEK_END);
-	void *p = len > HUD_HEADER ? mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
+	void *p = len > HUD_HEADER ? mmap(NULL, len, prot, MAP_SHARED, fd, 0) : MAP_FAILED;
 	close(fd);
 	if (p == MAP_FAILED)
 		return NULL;
@@ -124,6 +148,7 @@ static struct hud *shared(void)
 		return NULL;
 	}
 	hud = p;
+	hud_takes_screen = (prot & PROT_WRITE) && len >= (off_t)(SCREEN_AT + SCREEN_BYTES);
 	return hud;
 }
 
@@ -1345,8 +1370,120 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 	return 1;
 }
 
+/* ---- PICO-8's screen, for slot's menu ----------------------------------- *
+ *
+ * slot stops PICO-8 to show its menu over the last frame, and the look can
+ * change there. The shim cannot draw while PICO-8 is stopped, so it keeps
+ * PICO-8's screen in the shared file as it goes into the texture, and where
+ * the texture goes in the window, and slot draws it again with the new
+ * look itself. */
+
+/* Where red, green and blue are in a pixel of a 32-bit SDL format, by
+ * byte in memory (little-endian); 0 for a format it does not know. */
+static int byte_order(uint32_t format, int *r, int *g, int *b)
+{
+	switch (format) {
+	case 0x16362004u: /* ARGB8888 */
+	case 0x16161804u: /* XRGB8888 */
+		*r = 2, *g = 1, *b = 0;
+		return 1;
+	case 0x16762004u: /* ABGR8888 */
+	case 0x16561804u: /* XBGR8888 */
+		*r = 0, *g = 1, *b = 2;
+		return 1;
+	case 0x16462004u: /* RGBA8888 */
+	case 0x16261804u: /* RGBX8888 */
+		*r = 3, *g = 2, *b = 1;
+		return 1;
+	case 0x16862004u: /* BGRA8888 */
+	case 0x16661804u: /* BGRX8888 */
+		*r = 1, *g = 2, *b = 3;
+		return 1;
+	}
+	return 0;
+}
+
+/* `pixels` (rows `pitch` bytes apart) went into `rect` of `texture`, or all
+ * of it: when that is PICO-8's screen, copy what it holds of the screen
+ * into the file, one texel for each PICO-8 pixel. */
+static void keep_screen(void *texture, const Rect *rect, const void *pixels, int pitch)
+{
+	static int (*query)(void *, uint32_t *, int *, int *, int *);
+	static int said;
+	if (!texture || !pixels || !shared() || !hud_takes_screen)
+		return;
+	/* Once PICO-8 has copied its screen to the window, only that texture. */
+	if (crt.last && texture != crt.last)
+		return;
+	if (!query)
+		*(void **)&query = dlsym(RTLD_NEXT, "SDL_QueryTexture");
+	uint32_t format = 0;
+	int access = 0, tw = 0, th = 0;
+	if (!query || query(texture, &format, &access, &tw, &th))
+		return;
+	if (tw != th || tw < SCREEN_SIDE || tw % SCREEN_SIDE != 0 || tw > 8 * SCREEN_SIDE)
+		return;
+	int ro, go, bo;
+	if (!byte_order(format, &ro, &go, &bo)) {
+		if (!said) {
+			said = 1;
+			fprintf(stderr, "slot: pico8: screen: format 0x%x, not kept for the menu\n", format);
+		}
+		return;
+	}
+	Rect r = rect ? *rect : (Rect){ 0, 0, tw, th };
+	int k = tw / SCREEN_SIDE;
+	uint8_t *out = (uint8_t *)hud + SCREEN_AT;
+	hud->screen_seq = hud->screen_seq + 1;
+	__sync_synchronize();
+	for (int y = 0; y < SCREEN_SIDE; y++) {
+		int ty = y * k + k / 2;
+		if (ty < r.y || ty >= r.y + r.h)
+			continue;
+		const uint8_t *row = (const uint8_t *)pixels + (size_t)(ty - r.y) * (size_t)pitch;
+		uint8_t *o = out + (size_t)y * SCREEN_SIDE * 4;
+		for (int x = 0; x < SCREEN_SIDE; x++) {
+			int tx = x * k + k / 2;
+			if (tx < r.x || tx >= r.x + r.w)
+				continue;
+			const uint8_t *p = row + (size_t)(tx - r.x) * 4;
+			o[x * 4 + 0] = p[ro];
+			o[x * 4 + 1] = p[go];
+			o[x * 4 + 2] = p[bo];
+			o[x * 4 + 3] = 0xff;
+		}
+	}
+	__sync_synchronize();
+	hud->screen_seq = hud->screen_seq + 1;
+}
+
+/* Where all of PICO-8's screen goes in the window, `whole` being where it
+ * goes in the renderer's units (whole_rect), for slot's menu. */
+static void keep_place(void *renderer, const Rect *whole)
+{
+	static void (*viewport)(void *, Rect *);
+	static void (*scale)(void *, float *, float *);
+	if (!hud_takes_screen)
+		return;
+	if (!viewport) {
+		*(void **)&viewport = dlsym(RTLD_NEXT, "SDL_RenderGetViewport");
+		*(void **)&scale = dlsym(RTLD_NEXT, "SDL_RenderGetScale");
+	}
+	if (!viewport || !scale)
+		return;
+	Rect vp;
+	float sx = 1.0f, sy = 1.0f;
+	viewport(renderer, &vp);
+	scale(renderer, &sx, &sy);
+	hud->screen_place[0] = round_int(((float)vp.x + (float)whole->x) * sx);
+	hud->screen_place[1] = round_int(((float)vp.y + (float)whole->y) * sy);
+	hud->screen_place[2] = round_int((float)whole->w * sx);
+	hud->screen_place[3] = round_int((float)whole->h * sy);
+}
+
 /* PICO-8 puts its screen in its texture one of these two ways. Either tells
- * the CRT look the screen changed, so it blurs it again. */
+ * the CRT look the screen changed, so it blurs it again, and keeps the
+ * screen for slot's menu. */
 int SDL_UpdateTexture(void *texture, const void *rect, const void *pixels, int pitch)
 {
 	static int (*real)(void *, const void *, const void *, int);
@@ -1355,7 +1492,38 @@ int SDL_UpdateTexture(void *texture, const void *rect, const void *pixels, int p
 	if (!real)
 		return -1;
 	int r = real(texture, rect, pixels, pitch);
+	if (r == 0)
+		keep_screen(texture, (const Rect *)rect, pixels, pitch);
 	crt_uploaded(texture);
+	return r;
+}
+
+/* What PICO-8 locked last, to keep once it unlocks it. */
+static struct {
+	void *texture;
+	void *pixels;
+	int pitch;
+	int part;
+	Rect rect;
+} locked;
+
+int SDL_LockTexture(void *texture, const void *rect, void **pixels, int *pitch)
+{
+	static int (*real)(void *, const void *, void **, int *);
+	if (!real)
+		*(void **)&real = dlsym(RTLD_NEXT, "SDL_LockTexture");
+	if (!real)
+		return -1;
+	int r = real(texture, rect, pixels, pitch);
+	locked.texture = NULL;
+	if (r == 0 && pixels && *pixels && pitch) {
+		locked.texture = texture;
+		locked.pixels = *pixels;
+		locked.pitch = *pitch;
+		locked.part = rect != NULL;
+		if (rect)
+			locked.rect = *(const Rect *)rect;
+	}
 	return r;
 }
 
@@ -1364,6 +1532,10 @@ void SDL_UnlockTexture(void *texture)
 	static void (*real)(void *);
 	if (!real)
 		*(void **)&real = dlsym(RTLD_NEXT, "SDL_UnlockTexture");
+	/* Before SDL takes the pixels: they are only PICO-8's while locked. */
+	if (texture && texture == locked.texture)
+		keep_screen(texture, locked.part ? &locked.rect : NULL, locked.pixels, locked.pitch);
+	locked.texture = NULL;
 	if (real)
 		real(texture);
 	crt_uploaded(texture);
@@ -1413,6 +1585,7 @@ int SDL_RenderCopy(void *renderer, void *texture, const void *src, const void *d
 		    whole_rect(renderer, tw, th, (const Rect *)src, (const Rect *)dst, &whole)) {
 			crt.last = texture;
 			crt.whole = whole;
+			keep_place(renderer, &whole);
 		}
 		uint32_t look = hud->shader;
 		if (drawn_by_shim(look) && crt_copy(renderer, texture, (const Rect *)src, (const Rect *)dst, look))
