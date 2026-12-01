@@ -70,6 +70,45 @@ fn a_cart_runs_and_splore_opens_splore() {
 }
 
 #[test]
+fn a_screenshot_of_the_owners_pico8_goes_with_the_carts_others() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let cart = Launch::Cart(pico8::carts_dir(root).join("celeste.p8.png"));
+    let path = pico8::shot_path(root, &cart, 1_700_000_000_123).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"png").unwrap();
+
+    // Where the shelf looks for the cart's screenshots, fake-08's included.
+    let listed = slot_store::ShotDir::new(root, Platform::Pico8, "celeste")
+        .list()
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].path, path);
+    assert!(listed[0].stamp.ends_with("-123"));
+}
+
+#[test]
+fn splore_screenshots_go_under_the_splore_card() {
+    let root = Path::new("/card");
+    assert_eq!(pico8::shot_stem(&Launch::Splore).as_deref(), Some("Splore"));
+    assert_eq!(
+        pico8::shot_stem(&pico8::launch_for(Path::new("/card/Games/PICO8/Splore.p8"))),
+        Platform::Pico8
+            .stem_of(Path::new("Splore.p8"))
+            .map(str::to_string)
+    );
+    let path = pico8::shot_path(root, &Launch::Splore, 0).unwrap();
+    assert!(path.starts_with("/card/Screenshots/PICO8/Splore"));
+}
+
+#[test]
+fn a_cart_without_a_pico8_name_gets_no_screenshot_path() {
+    let cart = Launch::Cart("/card/Games/PICO8/notes.txt".into());
+    assert_eq!(pico8::shot_stem(&cart), None);
+    assert_eq!(pico8::shot_path(Path::new("/card"), &cart, 0), None);
+}
+
+#[test]
 fn pico8_carts_are_p8_text_and_p8_png_pictures() {
     let p = Platform::Pico8;
     assert!(p.accepts(Path::new("celeste.p8")));
