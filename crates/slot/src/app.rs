@@ -703,6 +703,8 @@ pub struct App {
     /// What slot hands the device to next, set once the seated cart is held
     /// in the slot: the frontend runs it and calls `back_from_outside`.
     outside: Option<crate::outside::Outside>,
+    /// Getting the runtime ports need, the first time one is played.
+    ports_fetch: Option<crate::ports::Fetch>,
     /// The program slot handed the device to has given it back but is still
     /// quitting, holding the sound device: the cart waits in the slot.
     outside_quitting: bool,
@@ -1248,6 +1250,7 @@ impl App {
             restarting: false,
             relaunching: false,
             outside: None,
+            ports_fetch: None,
             outside_quitting: false,
             repairing: false,
             repair_prompt: false,
@@ -7611,6 +7614,7 @@ impl App {
         self.poll_ble();
         self.keep_ble_warm();
         self.poll_invites();
+        self.poll_ports_fetch();
         self.sync_prejoin();
         self.settle_switch();
         self.sync_bottom_backlight();
@@ -11075,6 +11079,9 @@ impl App {
             return;
         };
         let outside = self.hands_off(&self.shelf().carts[at]);
+        if platform == Platform::Ports && self.root.as_ref().is_some_and(|r| !crate::ports::installed(r)) {
+            return self.get_ports_runtime();
+        }
         if outside && !self.can_hand_off(at) {
             return self.refuse();
         }
@@ -11123,6 +11130,51 @@ impl App {
             let core = slot_store::core_for_platform(root, &cart.stem, cart.platform, default);
             crate::pico8::usable(root, core).runs_outside()
         })
+    }
+
+    /// A port was played without the runtime ports need on the card: get it
+    /// from the release, over Wi-Fi, and say how that goes. The cart stays on
+    /// the shelf; once ports are ready, A plays it.
+    fn get_ports_runtime(&mut self) {
+        let now = self.now();
+        if self.ports_fetch.is_some() {
+            self.hud.toast(Toast::PortsFetching, now);
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if !self.wifi_up() {
+            eprintln!("slot: ports: no runtime and no Wi-Fi to get it with");
+            self.hud.toast(Toast::PortsNeedWifi, now);
+            return;
+        }
+        eprintln!("slot: ports: getting the runtime");
+        self.ports_fetch = Some(crate::ports::Fetch::start(root));
+        self.hud.toast(Toast::PortsFetching, now);
+    }
+
+    /// Keeps saying ports are being got ready while they are, and says how
+    /// it went once it has.
+    fn poll_ports_fetch(&mut self) {
+        let now = self.now();
+        let Some(fetch) = &mut self.ports_fetch else {
+            return;
+        };
+        let Some(done) = fetch.finished() else {
+            if !self.hud.toast_visible(now) {
+                self.hud.toast(Toast::PortsFetching, now);
+            }
+            return;
+        };
+        self.ports_fetch = None;
+        match done {
+            Ok(_) => self.hud.toast(Toast::PortsReady, now),
+            Err(e) => {
+                eprintln!("slot: ports: could not get the runtime: {e}");
+                self.hud.toast(Toast::PortsFetchFailed, now);
+            }
+        }
     }
 
     /// Whether the cart in the slot is played by handing the device over, not by a core.

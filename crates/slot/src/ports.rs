@@ -99,6 +99,128 @@ pub fn enhance_bright(dim: u8) -> u8 {
     (f32::from(ENHANCE_BRIGHT_NORMAL) * slot_gfx::dim_gain(dim)).round() as u8
 }
 
+/// The runtime's zip, as every release of the fork carries it.
+pub const RUNTIME_ZIP: &str = "ports-runtime.zip";
+const RELEASES: &str = "https://github.com/keeponjammin/slot-pico/releases";
+
+/// Where to get the runtime for slot `version`: its own release's, then the
+/// newest release's, for a slot built between releases.
+pub fn runtime_urls(version: &str) -> [String; 2] {
+    [
+        format!("{RELEASES}/download/v{version}/{RUNTIME_ZIP}"),
+        format!("{RELEASES}/latest/download/{RUNTIME_ZIP}"),
+    ]
+}
+
+/// Unpacks the runtime's zip, whose every entry lies in `BIOS/PORTS`, into
+/// `BIOS/PORTS.part`, and only once that is whole puts it in place of
+/// `BIOS/PORTS`: a card pulled halfway never holds half a runtime. Returns
+/// how many files it wrote.
+pub fn unpack_runtime(root: &Path, zip: &[u8]) -> Result<usize, String> {
+    use std::io::Write as _;
+
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(zip)).map_err(|e| format!("not a zip: {e}"))?;
+    let dir = runtime_dir(root);
+    let part = dir.with_extension("part");
+    let _ = std::fs::remove_dir_all(&part);
+    let prefix = Path::new("BIOS").join(PLATFORM_DIR);
+    let mut files = 0;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| format!("entry {i}: {e}"))?;
+        let Some(name) = entry.enclosed_name() else {
+            return Err(format!("{}: not a plain path", entry.name()));
+        };
+        // `BIOS/` itself, as zip lists it.
+        if entry.is_dir() && prefix.starts_with(&name) {
+            continue;
+        }
+        let Ok(rest) = name.strip_prefix(&prefix) else {
+            return Err(format!("{}: not in {}", name.display(), prefix.display()));
+        };
+        let out = part.join(rest);
+        let io = |e: std::io::Error| format!("{}: {e}", out.display());
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).map_err(io)?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(io)?;
+        }
+        let mut file = std::fs::File::create(&out).map_err(io)?;
+        std::io::copy(&mut entry, &mut file).map_err(io)?;
+        file.flush().map_err(io)?;
+        files += 1;
+    }
+    let whole = part.join("bin").join("bash").is_file()
+        && part.join("PortMaster").join("control.txt").is_file();
+    if !whole {
+        let _ = std::fs::remove_dir_all(&part);
+        return Err("the zip holds no ports runtime".into());
+    }
+    let old = dir.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
+    if dir.exists() {
+        std::fs::rename(&dir, &old).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::rename(&part, &dir).map_err(|e| format!("{}: {e}", part.display()))?;
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(files)
+}
+
+/// Getting the runtime, on a thread of its own: download, then unpack.
+pub struct Fetch {
+    job: Option<std::thread::JoinHandle<Result<usize, String>>>,
+}
+
+impl Fetch {
+    pub fn start(root: PathBuf) -> Fetch {
+        let job = std::thread::Builder::new()
+            .name("slot-ports-runtime".into())
+            .spawn(move || fetch_runtime(&root))
+            .map_err(|e| eprintln!("slot: ports: {e}"))
+            .ok();
+        Fetch { job }
+    }
+
+    /// How it went, once it has: the files unpacked, or why not.
+    pub fn finished(&mut self) -> Option<Result<usize, String>> {
+        if self.job.as_ref().is_some_and(|j| !j.is_finished()) {
+            return None;
+        }
+        Some(match self.job.take() {
+            Some(job) => job
+                .join()
+                .unwrap_or_else(|_| Err("the download stopped".into())),
+            None => Err("the download did not start".into()),
+        })
+    }
+}
+
+fn fetch_runtime(root: &Path) -> Result<usize, String> {
+    use crate::update;
+
+    // The release is on HTTPS, which a clock years out cannot check.
+    if update::clock_is_wrong(update::now_unix()) {
+        return Err("the clock is wrong".into());
+    }
+    update::wait_online().map_err(|e| format!("offline: {e:?}"))?;
+    let version = crate::build_info::Build::current().version;
+    let mut why = String::new();
+    for url in runtime_urls(version) {
+        eprintln!("slot: ports: getting the runtime from {url}");
+        match update::fetch(&url, update::DOWNLOAD_TIMEOUT, &mut |_| {}) {
+            Ok(zip) => {
+                let files = unpack_runtime(root, &zip)?;
+                eprintln!("slot: ports: runtime unpacked, {files} files");
+                return Ok(files);
+            }
+            Err(e) => why = format!("{url}: {e:?}"),
+        }
+    }
+    Err(why)
+}
+
 #[cfg(unix)]
 pub use runner::play;
 
