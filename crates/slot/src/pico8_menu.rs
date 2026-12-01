@@ -51,6 +51,66 @@ pub fn shader_value(shader: Shader) -> QuickValue {
     }
 }
 
+/// The compositor's effect for a shader of `SHADERS`: the one it draws
+/// fake-08 with, and the shim draws PICO-8 alike.
+pub fn effect_of(shader: Shader) -> slot_gfx::ScreenEffect {
+    use slot_gfx::ScreenEffect;
+    match shader {
+        Shader::Crt => ScreenEffect::Crt,
+        Shader::Glass => ScreenEffect::Glass,
+        Shader::Grid => ScreenEffect::Grid,
+        Shader::Shimmerless => ScreenEffect::Shimmerless,
+        _ => ScreenEffect::None,
+    }
+}
+
+/// Where PICO-8's 128 by 128 screen sits in a still the size of a game
+/// frame: in the middle, as fake-08's does.
+pub const STILL_PICTURE: [u32; 2] = [
+    (slot_gfx::SRC_W - SCREEN) / 2,
+    (slot_gfx::SRC_H - SCREEN) / 2,
+];
+
+const SCREEN: u32 = crate::pico8_hud::layout::SCREEN;
+
+/// `STILL_PICTURE` as the compositor takes a source: x, y, width and height,
+/// each a fraction of the still.
+pub fn still_source() -> [f32; 4] {
+    let (w, h) = (slot_gfx::SRC_W as f32, slot_gfx::SRC_H as f32);
+    let [x, y] = STILL_PICTURE.map(|v| v as f32);
+    [x / w, y / h, SCREEN as f32 / w, SCREEN as f32 / h]
+}
+
+/// PICO-8's screen, `SCREEN` by `SCREEN` RGBA, as a still the size of a
+/// game frame with black around it, for the compositor to draw with a
+/// shader as it draws fake-08's frames. `None` when it is the wrong size.
+pub fn still_of(screen: &[u8]) -> Option<Vec<u8>> {
+    let side = SCREEN as usize;
+    if screen.len() != side * side * 4 {
+        return None;
+    }
+    let (w, h) = (slot_gfx::SRC_W as usize, slot_gfx::SRC_H as usize);
+    let [x0, y0] = STILL_PICTURE.map(|v| v as usize);
+    let mut still = vec![0u8; w * h * 4];
+    for px in still.chunks_exact_mut(4) {
+        px[3] = 0xff;
+    }
+    for (y, row) in screen.chunks_exact(side * 4).enumerate() {
+        let at = ((y0 + y) * w + x0) * 4;
+        still[at..at + side * 4].copy_from_slice(row);
+    }
+    Some(still)
+}
+
+/// Where PICO-8's screen goes on a panel of `panel`, as the shim saw it:
+/// `None` when it is not on the panel at all.
+pub fn place_on(place: [i32; 4], panel: (u32, u32)) -> Option<[f32; 4]> {
+    let [x, y, w, h] = place;
+    let (pw, ph) = (panel.0 as i32, panel.1 as i32);
+    let on = w > 0 && h > 0 && x < pw && y < ph && x + w > 0 && y + h > 0;
+    on.then(|| place.map(|v| v as f32))
+}
+
 /// The rest of the in-game pages, hidden.
 pub fn hidden() -> Vec<QuickRow> {
     QuickRow::PLAY
@@ -668,6 +728,14 @@ mod screen {
         home: Option<usize>,
         /// What the shader row says.
         shader: QuickValue,
+        /// The look chosen in the menu.
+        look: slot_store::Shader,
+        /// The look the backdrop was drawn with when PICO-8 was stopped.
+        drawn_with: slot_store::Shader,
+        /// Where PICO-8's screen is in the backdrop, in panel pixels, when
+        /// `kept.still` holds it as PICO-8 drew it: the menu draws it there
+        /// again with the look chosen, so a change of look shows at once.
+        place: Option<[f32; 4]>,
     }
 
     /// What the menu uploads into the compositor, kept for the next time
@@ -677,6 +745,8 @@ mod screen {
         faces: QuickMenuFaces,
         icons: Vec<TexId>,
         backdrop: Option<(TexId, u32, u32)>,
+        /// PICO-8's screen under the menu, as `super::still_of` makes it.
+        still: Option<TexId>,
         /// Each cart seated so far, with whether slot was light.
         mouths: Vec<(String, bool, Mouth)>,
         status: Option<Status>,
@@ -696,6 +766,7 @@ mod screen {
                 faces,
                 icons,
                 backdrop: None,
+                still: None,
                 mouths: Vec::new(),
                 status: None,
             }
@@ -758,6 +829,9 @@ mod screen {
                 mouth: None,
                 home: None,
                 shader: QuickValue::Off,
+                look: slot_store::Shader::Off,
+                drawn_with: slot_store::Shader::Off,
+                place: None,
             }
         }
 
@@ -931,9 +1005,59 @@ mod screen {
             });
         }
 
-        /// The shader the shader row shows.
+        /// PICO-8's screen under the menu as the shim last saw it, and
+        /// where it goes on the panel (`Shared::screen`), with the look
+        /// `drawn_with` it has in the backdrop. Without it the menu shows a
+        /// change of look only once PICO-8 carries on.
+        pub fn set_screen(
+            &mut self,
+            screen: Option<(Vec<u8>, [i32; 4])>,
+            drawn_with: slot_store::Shader,
+        ) {
+            self.drawn_with = drawn_with;
+            self.look = drawn_with;
+            self.place = None;
+            let Some((rgba, place)) = screen else {
+                return;
+            };
+            let (Some(still), Some(place)) =
+                (super::still_of(&rgba), super::place_on(place, self.panel))
+            else {
+                return;
+            };
+            let (w, h) = (slot_gfx::SRC_W, slot_gfx::SRC_H);
+            match self.kept.still {
+                Some(tex) => self.compositor.update_texture(tex, w, h, &still),
+                None => {
+                    self.kept.still = Some(self.compositor.create_texture_nearest(w, h, &still))
+                }
+            }
+            self.place = Some(place);
+        }
+
+        /// The shader the shader row shows, and the look the game under the
+        /// menu is drawn with.
         pub fn set_shader(&mut self, shader: slot_store::Shader) {
             self.shader = super::shader_value(shader);
+            self.look = shader;
+        }
+
+        /// PICO-8's screen drawn again with the look chosen, where the
+        /// backdrop has it: only once the look differs from the backdrop's.
+        fn draw_look(&mut self) {
+            if !self.show_backdrop || self.look == self.drawn_with {
+                return;
+            }
+            let (Some(tex), Some(place)) = (self.kept.still, self.place) else {
+                return;
+            };
+            let effect = super::effect_of(self.look);
+            if !self
+                .compositor
+                .draw_still_at(tex, super::still_source(), place, effect)
+            {
+                self.place = None;
+            }
         }
 
         /// Opens the menu as slot does over a game: its rows over the
@@ -983,7 +1107,9 @@ mod screen {
             let canvas = Canvas::of(self.window);
             let dy = (1.0 - ease(footer.clamp(0.0, 1.0))) * MOUTH_H;
             let mut out = Vec::new();
+            let mut under = 0;
             if let (true, Some((tex, _, _))) = (self.show_backdrop, self.kept.backdrop) {
+                under = 1;
                 out.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
@@ -1088,13 +1214,18 @@ mod screen {
                 }
                 crate::app::shift_down(&mut out[start..], dy);
             }
-            self.present(&out);
+            self.present(&out, under);
         }
 
-        fn present(&mut self, out: &[Draw]) {
+        /// Draws `out`, PICO-8's screen going over its first `under` draws
+        /// (the backdrop) with the look chosen.
+        fn present(&mut self, out: &[Draw], under: usize) {
             self.compositor.fit(self.window);
             self.compositor.begin_frame();
-            self.compositor.draw_list(out);
+            let (below, above) = out.split_at(under.min(out.len()));
+            self.compositor.draw_list(below);
+            self.draw_look();
+            self.compositor.draw_list(above);
             // The frame goes into fb0 by hand rather than through a swap: the
             // GPU skips writing tiles that match what it last drew into a
             // buffer, and PICO-8 and the copy put back have drawn there since,

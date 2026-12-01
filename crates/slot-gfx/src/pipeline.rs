@@ -297,6 +297,28 @@ impl GamePass {
         self.draw_source(tex, quad, self.src, self.layout);
     }
 
+    /// Draws `tex`, a still the size of a game frame whose picture is `src`, with `effect`,
+    /// the picture filling the viewport: for a picture placed by someone other than slot's
+    /// layout. The game's own layout, effect and glow are as they were afterwards.
+    pub fn draw_still_with(
+        &mut self,
+        tex: gl::types::GLuint,
+        quad: &Quad,
+        src: [f32; 4],
+        effect: ScreenEffect,
+    ) {
+        let kept = (self.fills, self.bottom, self.pic, self.effect);
+        self.fills = true;
+        self.bottom = 0.0;
+        self.pic = [src[0], src[1], src[0] + src[2], src[1] + src[3]];
+        self.effect = effect;
+        // The glow is kept by texture name, and this one's pixels change under its name.
+        self.glow.reset();
+        self.draw_source(tex, quad, src, FULL);
+        self.glow.reset();
+        (self.fills, self.bottom, self.pic, self.effect) = kept;
+    }
+
     fn draw_source(&self, tex: gl::types::GLuint, quad: &Quad, src: [f32; 4], layout: [f32; 4]) {
         let (x, y, w, h) = placed_in(self.frame(), layout);
         let bright = if self.fills {

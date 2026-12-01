@@ -139,6 +139,47 @@ impl Compositor {
         self.in_game_rect(|c| c.game.draw(&c.quad));
     }
 
+    /// Draws `tex`, a still the size of a game frame (`SRC_W` by `SRC_H`) whose picture is
+    /// `src`, with `effect` at `rect` of the window: window pixels from the top left. For a
+    /// picture another program put on screen, drawn again where it put it. False when the
+    /// frame does not fill the window, so window pixels are not the frame's.
+    pub fn draw_still_at(
+        &mut self,
+        tex: TexId,
+        src: [f32; 4],
+        rect: [f32; 4],
+        effect: crate::ScreenEffect,
+    ) -> bool {
+        let Some(tex) = self.sprites.source(tex) else {
+            return false;
+        };
+        if !self.native() || self.window.0 == 0 || self.window.1 == 0 {
+            return false;
+        }
+        let kx = self.size.0 as f32 / self.window.0 as f32;
+        let ky = self.size.1 as f32 / self.window.1 as f32;
+        let x = (rect[0] * kx).round() as i32;
+        let top = (rect[1] * ky).round() as i32;
+        let w = (rect[2] * kx).round() as i32;
+        let h = (rect[3] * ky).round() as i32;
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        let y = self.size.1 as i32 - top - h;
+        self.game
+            .set_fbo_scale(w as f32 / OUT_W as f32, h as f32 / OUT_H as f32);
+        self.game.set_origin(x as f32, y as f32);
+        unsafe { gl::Viewport(x, y, w, h) };
+        self.game.draw_still_with(tex, &self.quad, src, effect);
+        self.game.set_origin(0.0, 0.0);
+        self.game.set_fbo_scale(
+            self.size.0 as f32 / OUT_W as f32,
+            self.size.1 as f32 / OUT_H as f32,
+        );
+        unsafe { gl::Viewport(0, 0, self.size.0 as i32, self.size.1 as i32) };
+        true
+    }
+
     pub fn draw_list(&mut self, items: &[Draw]) {
         let mut from = 0;
         for (i, item) in items.iter().enumerate() {
