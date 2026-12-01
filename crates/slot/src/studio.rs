@@ -24,6 +24,16 @@ pub enum LabelKind {
     Real,
     Logo,
     Hand,
+    /// The owner's newest screenshot of the cart, for carts slot's art
+    /// index does not know: PICO-8's.
+    Shot,
+}
+
+/// Whether the printer's labels for `cart` come from the card itself rather
+/// than slot's art index, which knows Game Boy and GBA ROMs only: a PICO-8
+/// cart's own label, and the owner's screenshots of it.
+pub fn prints_from_card(cart: &Cart) -> bool {
+    cart.platform == Platform::Pico8
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +143,9 @@ impl Studio {
         let mut plain = cart.clone();
         plain.shell = None;
         let auto = shell_for(&plain);
-        let mut sheet = if wifi {
+        let mut sheet = if prints_from_card(&cart) {
+            vec![LabelKind::Real, LabelKind::Shot]
+        } else if wifi {
             vec![LabelKind::Real, LabelKind::Logo]
         } else {
             Vec::new()
@@ -301,11 +313,12 @@ impl Studio {
         self.art_ready
     }
 
-    pub fn art_arrived(&mut self, real: bool, logo: bool) {
+    pub fn art_arrived(&mut self, real: bool, logo: bool, shot: bool) {
         self.art_ready = true;
         self.sheet.retain(|k| match k {
             LabelKind::Real => real,
             LabelKind::Logo => logo,
+            LabelKind::Shot => shot,
             _ => true,
         });
         if let Screen::Sheet { at } = self.screen {
@@ -466,7 +479,7 @@ impl Studio {
             (Btn::B, _) => return Some(Effect::Close),
             (Btn::A, Row::Label) => {
                 self.screen = Screen::Sheet { at: 0 };
-                return self.wifi.then_some(Effect::Fetch);
+                return (self.wifi || prints_from_card(&self.cart)).then_some(Effect::Fetch);
             }
             (Btn::A, Row::Color) => {
                 self.screen = Screen::Chips {
@@ -548,7 +561,7 @@ impl Studio {
                     self.writing = true;
                     return Some(Effect::Write);
                 }
-                let fetched = matches!(kind, LabelKind::Real | LabelKind::Logo);
+                let fetched = matches!(kind, LabelKind::Real | LabelKind::Logo | LabelKind::Shot);
                 if kind == self.wearing || (fetched && !self.art_ready) {
                     return None;
                 }

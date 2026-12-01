@@ -11995,6 +11995,7 @@ impl App {
             LabelKind::Real,
             LabelKind::Logo,
             LabelKind::Hand,
+            LabelKind::Shot,
         ]
         .into_iter()
         .filter(|k| self.studio_face(*k).is_some())
@@ -12036,6 +12037,7 @@ impl App {
             marker: studio.writing() || studio.sheet.contains(&crate::studio::LabelKind::Hand),
             real: art.and_then(|a| a.real.clone()),
             logo: art.and_then(|a| a.logo.clone()),
+            shot: art.and_then(|a| a.shot.clone()),
             wheel: art.and_then(|a| a.wheel.clone()),
             existing: studio.cart.label.clone(),
             look: art.and_then(|a| a.look.clone()),
@@ -13002,13 +13004,14 @@ impl App {
         let src = match kind {
             LabelKind::Real => art.and_then(|a| a.real.clone()),
             LabelKind::Logo => art.and_then(|a| a.logo.clone()),
+            LabelKind::Shot => art.and_then(|a| a.shot.clone()),
             LabelKind::Existing => match crate::art::make::kept_label(&root, &cart) {
                 Ok(kept) => kept,
                 Err(_) => return false,
             },
             LabelKind::Hand => None,
         };
-        if matches!(kind, LabelKind::Real | LabelKind::Logo) && src.is_none() {
+        if matches!(kind, LabelKind::Real | LabelKind::Logo | LabelKind::Shot) && src.is_none() {
             return false;
         }
         let undo = studio.clone();
@@ -13845,7 +13848,11 @@ impl App {
                 (_, ArtEvent::StudioArt(art)) => {
                     if let Some(studio) = &mut self.studio {
                         if studio.cart.stem == art.stem {
-                            studio.art_arrived(art.real.is_some(), art.logo.is_some());
+                            studio.art_arrived(
+                                art.real.is_some(),
+                                art.logo.is_some(),
+                                art.shot.is_some(),
+                            );
                             studio.art_failed = art.failed.is_some();
                             studio.duplicates = art.duplicates;
                             if let Some(ground) = art.logo_worn {

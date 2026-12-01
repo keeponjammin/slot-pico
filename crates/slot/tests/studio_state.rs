@@ -80,7 +80,7 @@ fn a_sheet_always_has_two_and_the_marker() {
         vec![LabelKind::Real, LabelKind::Logo, LabelKind::Hand]
     );
     s.press(Btn::A);
-    s.art_arrived(true, true);
+    s.art_arrived(true, true, false);
     s.press(Btn::A);
     s.applied(LabelKind::Real);
     assert_eq!(
@@ -107,7 +107,7 @@ fn a_opens_the_sheet_and_asks_for_art() {
 fn apply_swaps_the_label_back() {
     let mut s = Studio::new(cart(Platform::Gba, false), true);
     s.press(Btn::A);
-    s.art_arrived(true, true);
+    s.art_arrived(true, true, false);
     s.press(Btn::Down);
     assert_eq!(s.press(Btn::A), Some(Effect::Apply(LabelKind::Logo)));
     s.applied(LabelKind::Logo);
@@ -123,7 +123,7 @@ fn label_color_only_on_logo() {
     let mut s = gba();
     assert!(!s.rows().contains(&Row::LabelColor));
     s.press(Btn::A);
-    s.art_arrived(true, true);
+    s.art_arrived(true, true, false);
     s.press(Btn::Down);
     s.press(Btn::A);
     s.applied(LabelKind::Logo);
@@ -324,7 +324,7 @@ fn fetched_labels_wait_for_the_art() {
     let mut s = gba();
     s.press(Btn::A);
     assert_eq!(s.press(Btn::A), None);
-    s.art_arrived(true, false);
+    s.art_arrived(true, false, false);
     assert_eq!(s.press(Btn::A), Some(Effect::Apply(LabelKind::Real)));
     s.applied(LabelKind::Real);
 }
@@ -332,7 +332,7 @@ fn fetched_labels_wait_for_the_art() {
 #[test]
 fn one_option_on_a_cart_with_art_adds_the_text_label() {
     let mut s = gba();
-    s.art_arrived(false, true);
+    s.art_arrived(false, true, false);
     assert_eq!(s.sheet, vec![LabelKind::Logo, LabelKind::Hand]);
 }
 
@@ -340,7 +340,7 @@ fn one_option_on_a_cart_with_art_adds_the_text_label() {
 fn a_cart_wearing_its_only_art_keeps_the_text_label_on_offer() {
     let mut s = gba();
     s.duplicates = true;
-    s.art_arrived(false, false);
+    s.art_arrived(false, false, false);
     assert_eq!(s.sheet, vec![LabelKind::Hand]);
     s.press(Btn::A);
     assert_eq!(s.press(Btn::A), Some(Effect::Write));
@@ -349,7 +349,7 @@ fn a_cart_wearing_its_only_art_keeps_the_text_label_on_offer() {
 #[test]
 fn no_art_at_all_still_offers_the_text_label() {
     let mut s = gba();
-    s.art_arrived(false, false);
+    s.art_arrived(false, false, false);
     assert_eq!(s.sheet, vec![LabelKind::Hand]);
 }
 
@@ -357,21 +357,21 @@ fn no_art_at_all_still_offers_the_text_label() {
 fn a_saved_text_label_still_gets_the_marker() {
     let mut s = gba();
     s.adopt_text([7, 8, 9]);
-    s.art_arrived(false, false);
+    s.art_arrived(false, false, false);
     assert_eq!(s.sheet, vec![LabelKind::Hand]);
 }
 
 #[test]
 fn an_artless_cart_gets_no_marker_with_its_scan() {
     let mut s = Studio::new(cart(Platform::Gba, false), true);
-    s.art_arrived(true, false);
+    s.art_arrived(true, false, false);
     assert_eq!(s.sheet, vec![LabelKind::Real]);
 }
 
 #[test]
 fn two_options_stay_two_and_the_marker() {
     let mut s = gba();
-    s.art_arrived(true, true);
+    s.art_arrived(true, true, false);
     assert_eq!(
         s.sheet,
         vec![LabelKind::Real, LabelKind::Logo, LabelKind::Hand]
@@ -528,7 +528,7 @@ mod worn_logo {
         let mut s = gba();
         s.adopt_logo([1, 2, 3]);
         s.wheel_arrived();
-        s.art_arrived(true, false);
+        s.art_arrived(true, false, false);
         s.applied(LabelKind::Real);
         assert!(!s.rows().contains(&Row::LabelColor));
         assert!(!s.recolored());
@@ -563,7 +563,7 @@ mod text_label {
         s.adopt_text([7, 8, 9]);
         assert!(s.rows().contains(&Row::LabelColor));
         assert_eq!(s.ground, Some([7, 8, 9]));
-        s.art_arrived(true, false);
+        s.art_arrived(true, false, false);
         assert_eq!(s.sheet, vec![LabelKind::Real, LabelKind::Hand]);
     }
 
@@ -622,7 +622,7 @@ fn the_cursor_stays_on_the_sheet_when_art_arrives() {
     s.press(Btn::A);
     s.press(Btn::Left);
     assert_eq!(s.screen, Screen::Sheet { at: 2 });
-    s.art_arrived(true, false);
+    s.art_arrived(true, false, false);
     assert_eq!(s.screen, Screen::Sheet { at: 1 });
 }
 
@@ -842,13 +842,13 @@ fn sheet_at(s: &mut Studio, kind: LabelKind) {
 #[test]
 fn marker_is_always_last() {
     let mut s = gba();
-    s.art_arrived(true, true);
+    s.art_arrived(true, true, false);
     assert_eq!(
         s.sheet,
         vec![LabelKind::Real, LabelKind::Logo, LabelKind::Hand]
     );
     let mut s = gba();
-    s.art_arrived(false, false);
+    s.art_arrived(false, false, false);
     assert_eq!(s.sheet, vec![LabelKind::Hand]);
 }
 
@@ -865,7 +865,7 @@ fn offline_still_opens_the_printer() {
 #[test]
 fn a_on_the_marker_writes_then_applies() {
     let mut s = gba();
-    s.art_arrived(true, true);
+    s.art_arrived(true, true, false);
     sheet_at(&mut s, LabelKind::Hand);
     assert_eq!(s.press(Btn::A), Some(Effect::Write));
     assert_eq!(s.written(), Some(Effect::Apply(LabelKind::Hand)));
@@ -880,7 +880,7 @@ fn no_label_color_for_hand() {
 #[test]
 fn leaving_mid_write_applies_nothing() {
     let mut s = gba();
-    s.art_arrived(true, true);
+    s.art_arrived(true, true, false);
     sheet_at(&mut s, LabelKind::Hand);
     assert_eq!(s.press(Btn::A), Some(Effect::Write));
     s.press(Btn::B);
@@ -890,7 +890,7 @@ fn leaving_mid_write_applies_nothing() {
 #[test]
 fn the_marker_says_write_until_it_has_nothing_to_write() {
     let mut s = gba();
-    s.art_arrived(true, true);
+    s.art_arrived(true, true, false);
     sheet_at(&mut s, LabelKind::Real);
     assert_eq!(s.legends(), vec![Legend::Back, Legend::Apply]);
     s.press(Btn::Left);
@@ -904,7 +904,7 @@ fn the_marker_says_write_until_it_has_nothing_to_write() {
 fn up_and_down_move_between_labels_and_never_reach_the_marker() {
     let mut s = gba();
     s.press(Btn::A);
-    s.art_arrived(true, true);
+    s.art_arrived(true, true, false);
     s.press(Btn::Down);
     assert_eq!(s.screen, Screen::Sheet { at: 1 });
     s.press(Btn::Down);
@@ -917,7 +917,7 @@ fn up_and_down_move_between_labels_and_never_reach_the_marker() {
 fn left_picks_the_marker_and_right_returns_to_the_label() {
     let mut s = gba();
     s.press(Btn::A);
-    s.art_arrived(true, true);
+    s.art_arrived(true, true, false);
     s.press(Btn::Down);
     s.press(Btn::Right);
     assert_eq!(s.screen, Screen::Sheet { at: 1 });
@@ -936,7 +936,7 @@ fn down_from_the_bottom_label_reaches_a_marker_lying_below() {
     let mut s = gba();
     s.marker_below = true;
     s.press(Btn::A);
-    s.art_arrived(true, true);
+    s.art_arrived(true, true, false);
     s.press(Btn::Down);
     s.press(Btn::Down);
     assert_eq!(s.screen, Screen::Sheet { at: 2 });
@@ -948,4 +948,29 @@ fn down_from_the_bottom_label_reaches_a_marker_lying_below() {
     assert_eq!(s.screen, Screen::Sheet { at: 2 });
     s.press(Btn::Right);
     assert_eq!(s.screen, Screen::Sheet { at: 1 });
+}
+
+#[test]
+fn a_pico8_cart_prints_its_own_label_and_a_screenshot_without_wifi() {
+    let mut s = Studio::new(cart(Platform::Pico8, true), false);
+    assert_eq!(
+        s.sheet,
+        vec![LabelKind::Real, LabelKind::Shot, LabelKind::Hand],
+        "slot's art index knows no PICO-8 cart: its labels come from the card"
+    );
+    assert_eq!(
+        s.press(Btn::A),
+        Some(Effect::Fetch),
+        "the card needs no Wi-Fi to look"
+    );
+    s.art_arrived(false, false, true);
+    assert_eq!(s.sheet, vec![LabelKind::Shot, LabelKind::Hand]);
+    assert_eq!(s.press(Btn::A), Some(Effect::Apply(LabelKind::Shot)));
+}
+
+#[test]
+fn a_game_boy_cart_still_prints_from_the_index_over_wifi() {
+    let mut s = Studio::new(cart(Platform::Gb, true), false);
+    assert_eq!(s.sheet, vec![LabelKind::Hand]);
+    assert_eq!(s.press(Btn::A), None, "no Wi-Fi, nothing to fetch");
 }

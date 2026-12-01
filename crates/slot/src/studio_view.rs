@@ -197,6 +197,7 @@ pub fn kind_name(kind: LabelKind) -> &'static str {
         LabelKind::Real => "Real Label",
         LabelKind::Logo => "Logo Only",
         LabelKind::Hand => "Handwritten",
+        LabelKind::Shot => "Screenshot",
     }
 }
 
