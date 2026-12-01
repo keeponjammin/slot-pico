@@ -1222,6 +1222,7 @@ mod screen {
                         game: false,
                         over: true,
                         behind: m.behind,
+                        open: None,
                         slot: Some(m.slot),
                         canvas,
                     }

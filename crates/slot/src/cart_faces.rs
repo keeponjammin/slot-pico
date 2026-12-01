@@ -6,7 +6,7 @@ use std::thread;
 
 use slot_gfx::{Compositor, TexId};
 use slot_store::Cart;
-use slot_ui::{cart_face_with, cart_interior, shows_interior, CartFace};
+use slot_ui::{cart_face_with, cart_interior, cart_opened, shows_interior, CartFace};
 
 use crate::app::{App, FaceWant};
 use crate::label_cache::label_art;
@@ -16,7 +16,8 @@ const WORKERS: usize = 2;
 type Key = (usize, usize);
 
 /// A cart's face and, for a clear GBA cart, the game-coloured inside it is drawn over.
-type Built = (Key, CartFace, Option<CartFace>);
+/// A cart's face, its interior if it is clear, and its open face if it opens.
+type Built = (Key, CartFace, Option<CartFace>, Option<CartFace>);
 
 #[derive(Default)]
 struct Queue {
@@ -91,8 +92,8 @@ impl CartFaces {
 
     pub fn sync(&mut self, app: &mut App, compositor: &mut Compositor) {
         self.free.extend(app.shed_faces());
-        while let Ok((key, face, interior)) = self.built.try_recv() {
-            self.place(app, compositor, key, face, interior);
+        while let Ok((key, face, interior, open)) = self.built.try_recv() {
+            self.place(app, compositor, key, face, interior, open);
         }
         let wants = app.face_wants();
         if wants != self.asked {
@@ -106,11 +107,11 @@ impl CartFaces {
             .map(|w| (w.shelf, w.index))
             .collect();
         while !waiting.is_empty() {
-            let Ok((key, face, interior)) = self.built.recv() else {
+            let Ok((key, face, interior, open)) = self.built.recv() else {
                 return;
             };
             waiting.retain(|k| *k != key);
-            self.place(app, compositor, key, face, interior);
+            self.place(app, compositor, key, face, interior, open);
         }
     }
 
@@ -148,6 +149,7 @@ impl CartFaces {
         key: Key,
         face: CartFace,
         interior: Option<CartFace>,
+        open: Option<CartFace>,
     ) {
         self.asked.retain(|w| (w.shelf, w.index) != key);
         if !self.building.finish(key, app.face_cart(key.0, key.1)) {
@@ -158,6 +160,10 @@ impl CartFaces {
         if let Some(interior) = interior {
             let tex = self.texture(compositor, &interior);
             self.free.extend(app.set_cart_interior(key.0, key.1, tex));
+        }
+        if let Some(open) = open {
+            let tex = self.texture(compositor, &open);
+            self.free.extend(app.set_cart_open(key.0, key.1, tex));
         }
     }
 }
@@ -188,7 +194,8 @@ fn work(queue: &Shared, outbox: &Sender<Built>, root: &Path) {
         slot_store::header_index::verify(&cart.rom);
         let face = cart_face_with(&cart, label_art(root, &cart));
         let interior = shows_interior(&cart).then(|| cart_interior(&cart));
-        if outbox.send((key, face, interior)).is_err() {
+        let open = cart_opened(&cart, &face);
+        if outbox.send((key, face, interior, open)).is_err() {
             return;
         }
     }

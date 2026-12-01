@@ -13,6 +13,7 @@ mod board;
 mod box_screen;
 mod cart;
 mod pico8_cart;
+mod floppy_cart;
 mod checkbox;
 mod clock;
 mod draw;
@@ -73,7 +74,8 @@ pub use board::{
     pico8_chip_face, pico8_socket_face, PICO8_SEATS,
 };
 pub use cart::{
-    bare_face, cart_backing, cart_box, cart_face, cart_face_with, cart_interior, cart_shadow,
+    bare_face, cart_backing, cart_box, cart_face, cart_face_with, cart_interior, cart_opened,
+    cart_shadow,
     clean_label, folder_gb_shell, gb_cart_shadow, gb_shell_of, hand_reveal, is_clear, label_colour,
     label_panel, label_size, label_tags, label_text, neutral_shell, seated_box, shelf_shape,
     shows_interior, text_label, writes_by_hand, CartFace, HandReveal, CART_H, CART_W, GBC_LABEL_H,
@@ -85,6 +87,11 @@ pub use pico8_cart::{
     pico8_silhouette, pixel_text_w, print_strip, strip_lines, PICO8_CART_H, PICO8_CART_W, PICO8_CHIP_H,
     PICO8_CHIP_W, PICO8_LABEL_H, PICO8_LABEL_W, PICO8_LABEL_X, PICO8_LABEL_Y, PICO8_SEATED_H,
     PICO8_STRIP,
+};
+pub use floppy_cart::{
+    floppy_shutter_face, FLOPPY_SHUTTER_SLIDE,
+    FLOPPY_BOX, FLOPPY_CART_H, FLOPPY_CART_W, FLOPPY_LABEL_H, FLOPPY_LABEL_W, FLOPPY_LABEL_X,
+    FLOPPY_LABEL_Y, FLOPPY_SEATED_H,
 };
 #[cfg(feature = "nds")]
 pub use cart::{DS_LABEL_H, DS_LABEL_W, DS_LABEL_X, DS_LABEL_Y};
@@ -164,7 +171,7 @@ pub use silhouette::{gb_silhouette, silhouette, GbShell};
 pub use slot_chrome::{
     band_y, draw_empty_slot, draw_plugged_slot, draw_slot_back, draw_slot_front, draw_slot_title,
     ease, edge, housing, opening, recess, seated_rect, slot_name_y, SlotChrome, ALERT_PX, LIP_H,
-    MOUTH_H, MOUTH_W,
+    MOUTH_H, MOUTH_W, shutter_open, turn_into_slot,
 };
 pub use sticker::{
     draw_sticker, ds_head_rows, ds_sticker_face, ds_sticker_lines, head_rows, sticker_face,

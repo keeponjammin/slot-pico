@@ -55,6 +55,8 @@ pub struct CorePicker {
     /// A core on the board that cannot be seated, as the owner's PICO-8 when
     /// it is not on the card: moving to it shakes the chip, as at the end.
     barred: Option<Core>,
+    /// Opened only to look inside, as a floppy: no chips, nothing to pick.
+    bare: bool,
 }
 
 impl CorePicker {
@@ -68,7 +70,21 @@ impl CorePicker {
             close: None,
             refusal: None,
             barred: None,
+            bare: false,
         }
+    }
+
+    /// Opened only to look inside, with no chips to move: either button
+    /// closes it again, and nothing is written.
+    pub fn bare(now: Millis) -> Self {
+        CorePicker {
+            bare: true,
+            ..CorePicker::open([Core::Mgba; 2], Core::Mgba, now)
+        }
+    }
+
+    pub fn has_chips(&self) -> bool {
+        !self.bare
     }
 
     pub fn bar(&mut self, core: Core) {
@@ -115,6 +131,12 @@ impl CorePicker {
 
     pub fn press(&mut self, press: Press, now: Millis) -> Outcome {
         if self.close.is_some() {
+            return Outcome::Nothing;
+        }
+        if self.bare {
+            if let Press::Keep | Press::Back = press {
+                self.begin_close(now);
+            }
             return Outcome::Nothing;
         }
         let target = match press {
