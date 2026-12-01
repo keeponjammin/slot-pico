@@ -1,0 +1,59 @@
+#!/bin/bash
+#
+# SPDX-License-Identifier: MIT
+#
+# slot's hooks for PortMaster's launcher, utils/pm_launch.txt, which says
+# what each does. The PortMaster cart on slot's Ports shelf runs
+#
+#   source "$controlfolder/utils/pm_launch.txt" slot
+#
+# through slot's runner, which gives it what it gives every port (see
+# control.txt) and SLOT_GUI_GAMECONTROLLERCONFIG: the built-in pad's map with
+# A and B, and X and Y, the way their labels read. Games want the buttons by
+# where they sit; PortMaster's app names them on screen.
+
+pm_hook_env() {
+  source "$controlfolder/control.txt"
+  [ -f "${controlfolder}/mod_${CFW_NAME}.txt" ] && source "${controlfolder}/mod_${CFW_NAME}.txt"
+  get_controls
+
+  # Where PortMaster's app keeps itself, and where it puts ports: the same
+  # Games/PORTS ports run from.
+  export HM_TOOLS_DIR="$SLOT_PORTS_RUNTIME"
+  export HM_PORTS_DIR="$SLOT_ROOT/Games/PORTS"
+  export HM_SCRIPTS_DIR="$SLOT_ROOT/Games/PORTS"
+
+  # The runtime's own Python, with BaseOS's OpenSSL, which does not know
+  # where BaseOS keeps its certificates.
+  PM_PYTHON="$SLOT_PORTS_RUNTIME/bin/python3"
+  export PYTHONHOME="$SLOT_PORTS_RUNTIME"
+  export SSL_CERT_FILE="${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}"
+}
+
+pm_hook_gui_env() {
+  export PYSDL2_DLL_PATH="$SLOT_PORTS_RUNTIME/lib"
+  [ -n "$SLOT_GUI_GAMECONTROLLERCONFIG" ] && export SDL_GAMECONTROLLERCONFIG="$SLOT_GUI_GAMECONTROLLERCONFIG"
+}
+
+pm_hook_autoinstall_dirs() {
+  echo "$controlfolder/autoinstall"
+  echo "$SLOT_ROOT/Games/PORTS/autoinstall"
+}
+
+# No tty to clear, and the card is FAT: everything on it runs already.
+pm_hook_pre_launch() {
+  echo "Starting PortMaster."
+}
+
+pm_hook_run_pugwash() {
+  "$PM_PYTHON" ./pugwash $PORTMASTER_CMDS
+}
+
+pm_hook_post_launch() {
+  :
+}
+
+# slot looks at the shelf again once PortMaster has quit.
+pm_hook_frontend_refresh() {
+  :
+}

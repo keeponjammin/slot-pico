@@ -6,7 +6,13 @@
 # $SDL_JOYSTICK_DEVICE. gamepad-without-sticks.patch lets SDL take the
 # built-in pad, which has no sticks, for a joystick.
 #
-# usage: build.sh SDL2-2.32.10.tar.gz OUTDIR
+# usage: build.sh SDL2-2.32.10.tar.gz OUTDIR [EXTENSION.tar.gz ...]
+# The extensions, SDL2_ttf, SDL2_image and SDL2_mixer tarballs, are built
+# against it: PortMaster's own app (pysdl2) needs all three. Each is built
+# with only what it carries inside, so none needs a library BaseOS lacks:
+# SDL2_ttf with its own FreeType and no HarfBuzz, SDL2_image with stb_image
+# (PNG, JPEG, BMP, GIF, TGA), SDL2_mixer with its own WAV, Ogg (stb_vorbis),
+# MP3 (minimp3) and FLAC (dr_flac).
 # Needs cmake, an aarch64 gcc and the aarch64 ALSA headers
 # (libasound2-dev:arm64), as the image cores/ports-runtime/Dockerfile has.
 # $CROSS is the compiler's prefix, aarch64-linux-gnu- unless set; set it
@@ -59,3 +65,50 @@ mkdir -p "$out"
 cp -L "$work/build/libSDL2-2.0.so.0" "$out/libSDL2-2.0.so.0"
 "${cross}strip" "$out/libSDL2-2.0.so.0"
 echo "built $out/libSDL2-2.0.so.0"
+
+[ $# -gt 2 ] || exit 0
+shift 2
+cmake --install "$work/build" > "$work/install.log" 2>&1 || { cat "$work/install.log" >&2; exit 1; }
+for tarball in "$@"; do
+	name="$(basename "$tarball" .tar.gz)"
+	case "$name" in
+	SDL2_ttf-*)
+		lib=libSDL2_ttf-2.0.so.0
+		opts="-DSDL2TTF_VENDORED=ON -DSDL2TTF_HARFBUZZ=OFF -DSDL2TTF_SAMPLES=OFF"
+		;;
+	SDL2_image-*)
+		lib=libSDL2_image-2.0.so.0
+		opts="-DSDL2IMAGE_VENDORED=OFF -DSDL2IMAGE_BACKEND_STB=ON -DSDL2IMAGE_SAMPLES=OFF \
+			-DSDL2IMAGE_AVIF=OFF -DSDL2IMAGE_JXL=OFF -DSDL2IMAGE_TIF=OFF -DSDL2IMAGE_WEBP=OFF"
+		;;
+	SDL2_mixer-*)
+		lib=libSDL2_mixer-2.0.so.0
+		opts="-DSDL2MIXER_VENDORED=OFF -DSDL2MIXER_SAMPLES=OFF \
+			-DSDL2MIXER_OPUS=OFF -DSDL2MIXER_MOD=OFF -DSDL2MIXER_MIDI=OFF -DSDL2MIXER_WAVPACK=OFF \
+			-DSDL2MIXER_GME=OFF -DSDL2MIXER_FLAC_LIBFLAC=OFF -DSDL2MIXER_FLAC_DRFLAC=ON \
+			-DSDL2MIXER_MP3_MPG123=OFF -DSDL2MIXER_MP3_MINIMP3=ON -DSDL2MIXER_VORBIS=STB"
+		;;
+	*)
+		echo "build.sh: $tarball is no extension this knows" >&2
+		exit 1
+		;;
+	esac
+	tar -xzf "$tarball" -C "$work"
+	# shellcheck disable=SC2086
+	cmake -S "$work/$name" -B "$work/build-$name" \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_SYSTEM_NAME=Linux \
+		-DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+		-DCMAKE_C_COMPILER="${cross}gcc" \
+		-DCMAKE_FIND_ROOT_PATH="/usr/aarch64-linux-gnu;$work/prefix" \
+		-DCMAKE_PREFIX_PATH="$work/prefix" \
+		-DSDL2_DIR="$work/prefix/lib/cmake/SDL2" \
+		-DCMAKE_INSTALL_PREFIX="$work/prefix" \
+		-DBUILD_SHARED_LIBS=ON $opts \
+		> "$work/cmake-$name.log" || { cat "$work/cmake-$name.log" >&2; exit 1; }
+	cmake --build "$work/build-$name" -j"$(nproc)" > "$work/build-$name.log" 2>&1 || { tail -40 "$work/build-$name.log" >&2; exit 1; }
+	cmake --install "$work/build-$name" > /dev/null
+	cp -L "$work/prefix/lib/$lib" "$out/$lib"
+	"${cross}strip" "$out/$lib"
+	echo "built $out/$lib"
+done
