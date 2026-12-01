@@ -50,6 +50,11 @@ pub fn picture_for(
     if platform == Platform::Nds {
         return (Sizing::Fit, WHOLE_TEXTURE);
     }
+    // A port draws the whole panel itself. All slot shows of it is the still
+    // it powers on with, already made to the panel's shape.
+    if platform == Platform::Ports {
+        return (Sizing::Panel, WHOLE_TEXTURE);
+    }
     let (w, h) = platform.picture();
     let x = SRC_W.saturating_sub(w) as f32 / 2.0 / SRC_W as f32;
     let y = SRC_H.saturating_sub(h) as f32 / 2.0 / SRC_H as f32;

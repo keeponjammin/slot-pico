@@ -86,6 +86,12 @@ pub(crate) const POWER_OFF_S: f32 = 0.16;
 /// screen while PICO-8 starts, instead of going dark.
 pub const HAND_OFF_AT: f32 = INSERT_S;
 
+/// When slot hands a port the device: once its screen has powered on, on
+/// the port's screenshot, and has been seen lit, as a game's would. The
+/// screenshot stays on screen while the port starts.
+pub const PORT_HAND_OFF_AT: f32 = INSERT_S + POWER_ON_S + PORT_LIT_HOLD_S;
+const PORT_LIT_HOLD_S: f32 = 0.1;
+
 const FOOTER_SLIDE_S: f32 = POWER_ON_S;
 
 /// How long before the eject a cart given back by a program still quitting
@@ -708,6 +714,10 @@ pub struct App {
     outside: Option<crate::outside::Outside>,
     /// Getting the runtime ports need, the first time one is played.
     ports_fetch: Option<crate::ports::Fetch>,
+    /// What a seated port powers on with, until it draws: its screenshot as
+    /// a game frame, read on a thread of its own while the floppy goes in.
+    port_still: Option<Vec<u8>>,
+    port_still_job: Option<std::thread::JoinHandle<Option<Vec<u8>>>>,
     /// A floppy's metal shutter alone, which slides open as it goes in.
     floppy_shutter: Option<TexId>,
     /// The program slot handed the device to has given it back but is still
@@ -1256,6 +1266,8 @@ impl App {
             relaunching: false,
             outside: None,
             ports_fetch: None,
+            port_still: None,
+            port_still_job: None,
             floppy_shutter: None,
             outside_quitting: false,
             repairing: false,
@@ -1409,7 +1421,11 @@ impl App {
         crate::server::sweep_names(root);
         slot_store::header_index::load(root);
         crate::boot_time::mark("root");
-        let carts = crate::pico8::playable(root, scan(root).unwrap_or_default());
+        let kid_mode = read_slot_state(root).kid_mode != KidMode::Off;
+        let carts = crate::ports::playable(
+            crate::pico8::playable(root, scan(root).unwrap_or_default()),
+            kid_mode,
+        );
         retain_headers(&carts);
         crate::boot_time::mark("scan");
         let mut app = App::new(carts);
@@ -3270,7 +3286,12 @@ impl App {
         let Some(at) = self.rack_at(Rack::AllGames) else {
             return;
         };
-        let mut carts: Vec<Cart> = self.carts().cloned().collect();
+        // All Games is kid mode's shelf, and PortMaster is no game.
+        let mut carts: Vec<Cart> = self
+            .carts()
+            .filter(|c| !(c.platform == Platform::Ports && crate::ports::is_portmaster(&c.rom)))
+            .cloned()
+            .collect();
         carts.sort_by(|a, b| {
             (slot_store::sort_key(&a.stem), a.platform as u8)
                 .cmp(&(slot_store::sort_key(&b.stem), b.platform as u8))
@@ -5338,6 +5359,7 @@ impl App {
     /// starts again after one.
     pub fn back_from_outside(&mut self) {
         self.outside = None;
+        self.port_still = None;
         // The frame that handed off had just begun to light the screen; the
         // one on screen is the seated cart before that, as slot left it.
         self.screen = 0.0;
@@ -5360,9 +5382,12 @@ impl App {
             self.phase = Phase::Shelf;
             return;
         };
-        // Splore may have put carts favourited there on the shelf.
+        // Splore may have put carts favourited there on the shelf, and
+        // PortMaster ports installed there.
         if crate::pico8::is_splore(&cart.rom) {
             crate::pico8::write_labels(&root);
+        }
+        if crate::pico8::is_splore(&cart.rom) || crate::ports::is_portmaster(&cart.rom) {
             if let Ok(carts) = scan(&root) {
                 self.adopt_rescan(carts);
             }
@@ -7648,6 +7673,7 @@ impl App {
         self.keep_ble_warm();
         self.poll_invites();
         self.poll_ports_fetch();
+        self.poll_port_still();
         self.sync_prejoin();
         self.settle_switch();
         self.sync_bottom_backlight();
@@ -7963,6 +7989,8 @@ impl App {
         }
         let lit = match self.playing_platform() {
             Platform::Gb => [0x9b, 0xa5, 0x82],
+            // A port's screen, until its screenshot is read or with none.
+            Platform::Ports => [0x00, 0x00, 0x00],
             _ => [0xe6, 0xe4, 0xda],
         };
         let k = (self.blank_s / BLANK_WARM_S).min(1.0);
@@ -11124,7 +11152,13 @@ impl App {
             return;
         };
         let outside = self.hands_off(&self.shelf().carts[at]);
-        if platform == Platform::Ports && self.root.as_ref().is_some_and(|r| !crate::ports::installed(r)) {
+        let rom = self.shelf().carts[at].rom.clone();
+        // Kid mode turned on since the shelf was last scanned still keeps
+        // PortMaster shut.
+        if platform == Platform::Ports && crate::ports::is_portmaster(&rom) && self.kid_locked() {
+            return self.refuse();
+        }
+        if platform == Platform::Ports && self.root.as_ref().is_some_and(|r| !crate::ports::ready_for(r, &rom)) {
             return self.get_ports_runtime();
         }
         if outside && !self.can_hand_off(at) {
@@ -11132,6 +11166,15 @@ impl App {
         }
         self.seated_platform = Some(platform);
         self.seated_outside = outside;
+        self.port_still = None;
+        self.port_still_job = (platform == Platform::Ports)
+            .then(|| {
+                std::thread::Builder::new()
+                    .name("slot-port-still".into())
+                    .spawn(move || crate::ports::boot_still(&rom))
+                    .ok()
+            })
+            .flatten();
         eprintln!(
             "slot: launch: insert {cart} at {:.1} ms",
             crate::boot_time::ms()
@@ -11236,7 +11279,7 @@ impl App {
         let Some(root) = &self.root else {
             return false;
         };
-        if cart.platform == Platform::Ports && !crate::ports::installed(root) {
+        if cart.platform == Platform::Ports && !crate::ports::ready_for(root, &cart.rom) {
             eprintln!(
                 "slot: ports: no runtime in {}, refusing {}",
                 crate::ports::runtime_dir(root).display(),
@@ -11265,13 +11308,39 @@ impl App {
         if self.relaunching || self.outside.is_some() {
             return;
         }
+        // A port powers on first, as a game does, on its screenshot, which
+        // stays on screen while the port starts.
+        let at = match self.seated_platform == Some(Platform::Ports) {
+            true => PORT_HAND_OFF_AT,
+            false => HAND_OFF_AT,
+        };
         let ready = matches!(
             self.phase,
-            Phase::Inserting { t, resumed: false, .. } if t >= HAND_OFF_AT
+            Phase::Inserting { t, resumed: false, .. } if t >= at
         );
         if ready && self.seated_outside {
             self.hand_off();
         }
+    }
+
+    fn poll_port_still(&mut self) {
+        if self.port_still_job.as_ref().is_some_and(|j| j.is_finished()) {
+            self.port_still = self
+                .port_still_job
+                .take()
+                .and_then(|j| j.join().ok())
+                .flatten();
+        }
+    }
+
+    /// The still a port powers on with, while it does: what goes on the
+    /// panel in place of a game frame. `None` while it is still being read,
+    /// or the port has none, and the panel powers on dark.
+    pub fn panel_still(&self) -> Option<&[u8]> {
+        if !self.powering_up() || self.playing_platform() != Platform::Ports {
+            return None;
+        }
+        self.port_still.as_deref()
     }
 
     /// PICO-8 runs as its own program: remember where the shelf was and that
@@ -11294,6 +11363,11 @@ impl App {
         self.state.cart = Some(cart.stem);
         self.state.cart_platform = Some(cart.platform);
         self.persist();
+        // slot stands still while the program runs: hold the radio now, for
+        // PortMaster, rather than once the shelf would have settled.
+        if self.wifi_wanted() {
+            self.hold_wifi();
+        }
         self.outside = Some(match cart.platform {
             Platform::Ports => crate::outside::Outside::Port(cart.rom.clone()),
             _ => crate::outside::Outside::Pico8(crate::pico8::launch_for(&cart.rom)),
@@ -11824,7 +11898,7 @@ impl App {
     }
 
     fn wifi_wanted(&self) -> bool {
-        matches!(
+        let screen = matches!(
             self.phase,
             Phase::Shelf
                 | Phase::QuickMenu { .. }
@@ -11835,7 +11909,8 @@ impl App {
                 | Phase::NetworkPage { .. }
                 | Phase::RommPair
                 | Phase::Unwrap { .. }
-        ) && self.seated_cart().is_none()
+        ) && self.seated_cart().is_none();
+        (screen || self.portmaster_seated())
             && !self.link_active()
             && self.prejoin.is_none()
             && !self.shutting_down()
@@ -11845,6 +11920,14 @@ impl App {
                     self.phase,
                     Phase::Networks { .. } | Phase::NetworkScan { .. } | Phase::NetworkPage { .. }
                 ))
+    }
+
+    /// Whether the PortMaster cart is in the slot. PortMaster finds and
+    /// installs ports over the network, and looks for it only as it starts:
+    /// the radio stays held while it has the device.
+    fn portmaster_seated(&self) -> bool {
+        self.seated_cart()
+            .is_some_and(|c| c.platform == Platform::Ports && crate::ports::is_portmaster(&c.rom))
     }
 
     pub fn gb_core(&self) -> Core {
@@ -14086,6 +14169,7 @@ impl App {
             Some(root) => crate::pico8::playable(root, carts),
             None => carts,
         };
+        let carts = crate::ports::playable(carts, self.state.kid_mode != KidMode::Off);
         retain_headers(&carts);
         if let Some(root) = self.root.clone() {
             self.gifts.retain_games(&root, &carts);

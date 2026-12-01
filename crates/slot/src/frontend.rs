@@ -1268,7 +1268,12 @@ impl Frontend {
     }
 
     fn upload_game(&mut self, compositor: &mut Compositor) {
-        if let Some([r, g, b]) = self.session.app().blank_panel() {
+        if self.session.app().panel_still().is_some() {
+            self.picture_is(Picture::Blank, compositor);
+            if let Some(still) = self.session.app().panel_still() {
+                compositor.upload_game(still);
+            }
+        } else if let Some([r, g, b]) = self.session.app().blank_panel() {
             self.picture_is(Picture::Blank, compositor);
             let px = (slot_gfx::SRC_W * slot_gfx::SRC_H) as usize;
             compositor.upload_game(&[b, g, r, 0xff].repeat(px));
