@@ -7,15 +7,17 @@
 # built-in pad, which has no sticks, for a joystick.
 #
 # usage: build.sh SDL2-2.32.10.tar.gz OUTDIR
-# Needs cmake, an aarch64 cross gcc ($CROSS, else aarch64-linux-gnu-) and the
-# aarch64 ALSA headers (libasound2-dev:arm64).
+# Needs cmake, an aarch64 gcc and the aarch64 ALSA headers
+# (libasound2-dev:arm64), as the image cores/ports-runtime/Dockerfile has.
+# $CROSS is the compiler's prefix, aarch64-linux-gnu- unless set; set it
+# empty on an aarch64 machine.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 tarball="$1"
 out="$2"
 version=2.32.10
 sha256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
-cross="${CROSS:-aarch64-linux-gnu-}"
+cross="${CROSS-aarch64-linux-gnu-}"
 
 echo "$sha256  $tarball" | sha256sum -c - >/dev/null || {
 	echo "build.sh: $tarball is not SDL2 $version" >&2

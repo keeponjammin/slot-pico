@@ -1,0 +1,55 @@
+#!/bin/bash
+#
+# SPDX-License-Identifier: MIT
+#
+# slot's control.txt for PortMaster, in place of PortMaster's own, which
+# expects sudo, a tty and /roms. Every port sources it first.
+#
+# slot runs a port with:
+#   SLOT_ROOT                  the card, /mnt/sdcard unless set
+#   XDG_DATA_HOME              $SLOT_ROOT/BIOS/PORTS, so ports find this
+#                              folder as $XDG_DATA_HOME/PortMaster
+#   HOME                       where ports keep their settings
+#   SDL_GAMECONTROLLERCONFIG   the built-in pad's map, as slot makes it
+#   SDL_JOYSTICK_DEVICE        the built-in pad's event node
+#   SLOT_ANALOG_STICKS         how many sticks the pad has, 0 unless set
+
+CUR_TTY=/dev/null
+
+SLOT_ROOT="${SLOT_ROOT:-/mnt/sdcard}"
+SLOT_PORTS_RUNTIME="$SLOT_ROOT/BIOS/PORTS"
+export controlfolder="$SLOT_PORTS_RUNTIME/PortMaster"
+# Ports live in $directory/ports/<name>: Games/PORTS on the card, which is
+# FAT or exFAT and so does not mind the case.
+directory="${SLOT_ROOT#/}/Games"
+export directory
+
+export PATH="$SLOT_PORTS_RUNTIME/bin:$PATH"
+export LD_LIBRARY_PATH="$SLOT_PORTS_RUNTIME/lib:/usr/lib:/usr/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+# Port scripts log with `exec > >(tee ...)`, which needs /dev/fd. BaseOS's
+# /dev is a devtmpfs without it.
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd 2>/dev/null
+
+export ESUDO=""
+export ESUDOKILL="-1"
+export ESUDOKILL2="-1"
+export SDL_GAMECONTROLLERCONFIG_FILE="$controlfolder/gamecontrollerdb.txt"
+SDLDBFILE="$SDL_GAMECONTROLLERCONFIG_FILE"
+SDLDBUSERFILE="$SDL_GAMECONTROLLERCONFIG_FILE"
+
+get_controls() {
+  ANALOGSTICKS="${SLOT_ANALOG_STICKS:-0}"
+  LOWRES="N"
+  # slot hands over the map it makes for the built-in pad.
+  sdl_controllerconfig="$SDL_GAMECONTROLLERCONFIG"
+}
+
+source "$controlfolder/device_info.txt"
+# device_info.txt knows no slot and says Unknown: ports then source
+# mod_slot.txt, after this file.
+export CFW_NAME="slot"
+source "$controlfolder/funcs.txt"
+
+export GPTOKEYB2="$ESUDO env LD_PRELOAD=$controlfolder/libinterpose.${DEVICE_ARCH}.so $controlfolder/gptokeyb2 $ESUDOKILL2"
+export GPTOKEYB="$ESUDO $controlfolder/gptokeyb $ESUDOKILL"
