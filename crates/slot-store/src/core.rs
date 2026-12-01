@@ -83,6 +83,8 @@ impl Core {
         match self {
             #[cfg(feature = "nds")]
             _ if platform == Platform::Nds => self == Core::Dsperate,
+            // A port is a program of its own: no core plays it.
+            _ if platform == Platform::Ports => false,
             Core::Mgba => platform != Platform::Pico8,
             Core::Gpsp => platform.hardware() == Platform::Gba,
             Core::Gambatte => matches!(platform, Platform::Gb | Platform::Gbc),
@@ -105,6 +107,8 @@ impl Core {
             #[cfg(feature = "nds")]
             Platform::Nds => [Core::Dsperate, Core::Dsperate],
             Platform::Pico8 => [Core::Fake08, Core::Pico8],
+            // Never asked: a port has no core to pick, and no board to pick it on.
+            Platform::Ports => [Core::Mgba, Core::Mgba],
         }
     }
 }

@@ -27,12 +27,15 @@ pub(super) fn ok() -> Reply {
 }
 
 fn served() -> impl Iterator<Item = Platform> {
+    // A port is a folder of files beside its script, not one file to upload.
     #[cfg(feature = "nds")]
     return Platform::ALL
         .into_iter()
-        .filter(|p| *p != Platform::Nds && *p != Platform::Pico8);
+        .filter(|p| *p != Platform::Nds && *p != Platform::Pico8 && *p != Platform::Ports);
     #[cfg(not(feature = "nds"))]
-    Platform::ALL.into_iter().filter(|p| *p != Platform::Pico8)
+    Platform::ALL
+        .into_iter()
+        .filter(|p| *p != Platform::Pico8 && *p != Platform::Ports)
 }
 
 fn platform_for(tag: &str) -> Option<Platform> {

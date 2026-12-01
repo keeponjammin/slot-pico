@@ -45,6 +45,7 @@ pub fn box_size(platform: Platform) -> (u32, u32) {
         Platform::Nds => (318, 282),
         Platform::Gb | Platform::Gbc => (312, 277),
         Platform::Pico8 => crate::pico8_cart::PICO8_BOX,
+        Platform::Ports => (318, 282),
     }
 }
 

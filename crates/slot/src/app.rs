@@ -702,7 +702,7 @@ pub struct App {
     relaunching: bool,
     /// What slot hands the device to next, set once the seated cart is held
     /// in the slot: the frontend runs it and calls `back_from_outside`.
-    outside: Option<crate::pico8::Launch>,
+    outside: Option<crate::outside::Outside>,
     /// The program slot handed the device to has given it back but is still
     /// quitting, holding the sound device: the cart waits in the slot.
     outside_quitting: bool,
@@ -3409,6 +3409,7 @@ impl App {
             Platform::Gb => Some(&mut self.state.bezel_gb),
             Platform::Gbc => Some(&mut self.state.bezel_gbc),
             Platform::Pico8 => None,
+            Platform::Ports => None,
         }
     }
 
@@ -3425,6 +3426,8 @@ impl App {
             Platform::Gb => &self.state.bezel_gb,
             Platform::Gbc => &self.state.bezel_gbc,
             Platform::Pico8 => return BezelPick::None,
+            // A port draws the whole panel itself.
+            Platform::Ports => return BezelPick::None,
         };
         let choices = self.bezel_choices(platform);
         if choices.contains(pick) {
@@ -3482,6 +3485,7 @@ impl App {
             Platform::Gb => Some(&mut self.state.overlay_gb),
             Platform::Gbc => Some(&mut self.state.overlay_gbc),
             Platform::Pico8 => None,
+            Platform::Ports => None,
         }
     }
 
@@ -3496,6 +3500,7 @@ impl App {
             Platform::Gb => &self.state.overlay_gb,
             Platform::Gbc => &self.state.overlay_gbc,
             Platform::Pico8 => return None,
+            Platform::Ports => return None,
         };
         let name = pick.as_deref()?;
         self.overlay_entries(platform)
@@ -4285,6 +4290,8 @@ impl App {
             Platform::Gb => self.state.scale_gb,
             Platform::Gbc => self.state.scale_gbc,
             Platform::Pico8 => self.state.scale_pico8,
+            // A port scales itself; slot never draws its picture.
+            Platform::Ports => Scale::default(),
         }
     }
 
@@ -4293,6 +4300,7 @@ impl App {
             Platform::Gb => self.state.stretch_gb,
             Platform::Gbc => self.state.stretch_gbc,
             Platform::Pico8 => Stretch::Classic,
+            Platform::Ports => Stretch::Classic,
             Platform::Gba | Platform::Gbav => Stretch::Classic,
             #[cfg(feature = "nds")]
             Platform::Nds => Stretch::Classic,
@@ -4438,6 +4446,7 @@ impl App {
             Platform::Gb => self.state.scale_gb = to,
             Platform::Gbc => self.state.scale_gbc = to,
             Platform::Pico8 => self.state.scale_pico8 = to,
+            Platform::Ports => {}
         }
     }
 
@@ -5102,6 +5111,7 @@ impl App {
             Platform::Gb => self.state.shader_gb,
             Platform::Gbc => self.state.shader_gbc,
             Platform::Pico8 => self.state.shader_pico8,
+            Platform::Ports => Shader::Off,
         }
     }
 
@@ -5138,6 +5148,7 @@ impl App {
             Platform::Gb => self.state.colour_correction_gb,
             Platform::Gbc => self.state.colour_correction_gbc,
             Platform::Pico8 => false,
+            Platform::Ports => false,
         }
     }
 
@@ -5149,6 +5160,7 @@ impl App {
             Platform::Gb => self.state.blending_gb,
             Platform::Gbc => self.state.blending_gbc,
             Platform::Pico8 => Blending::Off,
+            Platform::Ports => Blending::Off,
         }
     }
 
@@ -5241,12 +5253,12 @@ impl App {
 
     /// What slot is handing the device to, once the seated cart is held in
     /// the slot. slot keeps running meanwhile, stopped on that frame.
-    pub fn handing_off(&self) -> Option<&crate::pico8::Launch> {
+    pub fn handing_off(&self) -> Option<&crate::outside::Outside> {
         self.outside.as_ref()
     }
 
     /// Takes what to hand the device to, for the frontend to run.
-    pub fn take_hand_off(&mut self) -> Option<crate::pico8::Launch> {
+    pub fn take_hand_off(&mut self) -> Option<crate::outside::Outside> {
         self.outside.take()
     }
 
@@ -5260,7 +5272,15 @@ impl App {
     /// Hands off the old way, for a frontend that cannot run the program
     /// itself: leaves what to run for the launcher and exits, and the
     /// launcher starts slot again after, which ejects the cart.
-    pub fn hand_off_by_relaunch(&mut self, launch: &crate::pico8::Launch) {
+    pub fn hand_off_by_relaunch(&mut self, outside: &crate::outside::Outside) {
+        let launch = match outside {
+            crate::outside::Outside::Pico8(launch) => launch,
+            // The launcher only knows how to run PICO-8.
+            crate::outside::Outside::Port(script) => {
+                eprintln!("slot: ports: cannot run {} by relaunching", script.display());
+                return self.back_from_outside();
+            }
+        };
         let written = std::env::var_os(crate::loading_mark::RUN_VAR)
             .ok_or_else(|| format!("no {} to hand off through", crate::loading_mark::RUN_VAR))
             .and_then(|run| {
@@ -5295,6 +5315,8 @@ impl App {
         self.state.muted_hp = disk.muted_hp;
         self.state.brightness = disk.brightness;
         self.state.dim = disk.dim;
+        // The blue light shortcut works outside slot too.
+        self.state.blue_light = disk.blue_light;
         if let Some(power) = &mut self.power {
             power.set_backlight(self.state.brightness + 1);
         }
@@ -7286,6 +7308,8 @@ impl App {
             Platform::Gb => (&mut self.state.shader_gb, &Shader::GB[..]),
             Platform::Gbc => (&mut self.state.shader_gbc, &Shader::GB[..]),
             Platform::Pico8 => (&mut self.state.shader_pico8, &Shader::PICO8[..]),
+            // A port draws its own screen: slot has no shader for it.
+            Platform::Ports => return,
         };
         *shader = shader.step(choices, right);
         let said = match *shader {
@@ -7346,6 +7370,11 @@ impl App {
                 Platform::Gbc => QuickRow::GbcColourCorrection,
                 // PICO-8 has no colour to correct.
                 Platform::Pico8 => {
+                    self.refuse();
+                    return true;
+                }
+                // Nor does a port, which draws its own screen.
+                Platform::Ports => {
                     self.refuse();
                     return true;
                 }
@@ -11079,6 +11108,10 @@ impl App {
     /// the Splore card, which only the owner's PICO-8 can open, or a PICO-8 cart whose core
     /// is set to PICO-8 over fake-08, while that PICO-8 is on the card.
     fn hands_off(&self, cart: &Cart) -> bool {
+        // A port is always a program of its own.
+        if cart.platform == Platform::Ports {
+            return true;
+        }
         if cart.platform != Platform::Pico8 {
             return false;
         }
@@ -11106,7 +11139,15 @@ impl App {
         let Some(root) = &self.root else {
             return false;
         };
-        if !crate::pico8::installed(root) {
+        if cart.platform == Platform::Ports && !crate::ports::installed(root) {
+            eprintln!(
+                "slot: ports: no runtime in {}, refusing {}",
+                crate::ports::runtime_dir(root).display(),
+                cart.stem
+            );
+            return false;
+        }
+        if cart.platform == Platform::Pico8 && !crate::pico8::installed(root) {
             eprintln!(
                 "slot: pico8: no PICO-8 in {}, refusing {}",
                 crate::pico8::install_dir(root).display(),
@@ -11146,7 +11187,7 @@ impl App {
             return;
         };
         eprintln!(
-            "slot: pico8: handing off {} at {:.1} ms",
+            "slot: handing off {} at {:.1} ms",
             cart.stem,
             crate::boot_time::ms()
         );
@@ -11156,7 +11197,10 @@ impl App {
         self.state.cart = Some(cart.stem);
         self.state.cart_platform = Some(cart.platform);
         self.persist();
-        self.outside = Some(crate::pico8::launch_for(&cart.rom));
+        self.outside = Some(match cart.platform {
+            Platform::Ports => crate::outside::Outside::Port(cart.rom.clone()),
+            _ => crate::outside::Outside::Pico8(crate::pico8::launch_for(&cart.rom)),
+        });
     }
 
     pub fn starting_clean(&self) -> bool {
@@ -11392,6 +11436,10 @@ impl App {
             return;
         };
         if crate::pico8::is_splore(&cart.rom) {
+            return;
+        }
+        // A port has no core to pick.
+        if cart.platform == Platform::Ports {
             return;
         }
         let default = self.default_core(cart.platform);
@@ -13528,6 +13576,16 @@ impl App {
                     slot_ui::PICO8_LABEL_Y,
                     slot_ui::PICO8_LABEL_W,
                     slot_ui::PICO8_LABEL_H,
+                ],
+            ),
+            // A port's cart is GBA-shaped until ports have a mould of their own.
+            Platform::Ports => (
+                1.0,
+                [
+                    slot_ui::LABEL_X,
+                    slot_ui::LABEL_Y,
+                    slot_ui::LABEL_W,
+                    slot_ui::LABEL_H,
                 ],
             ),
         };
@@ -16694,6 +16752,7 @@ pub fn overlay_slot(platform: Platform) -> Option<usize> {
         #[cfg(feature = "nds")]
         Platform::Nds => Some(3),
         Platform::Pico8 => None,
+        Platform::Ports => None,
     }
 }
 
@@ -16706,6 +16765,7 @@ fn bezel_slot(platform: Platform) -> Option<usize> {
         Platform::Gb => Some(1),
         Platform::Gbc => Some(2),
         Platform::Pico8 => None,
+        Platform::Ports => None,
     }
 }
 

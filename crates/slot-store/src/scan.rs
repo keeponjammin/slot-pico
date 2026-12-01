@@ -21,6 +21,8 @@ impl Cart {
     pub fn read_header(&mut self) {
         match self.platform.hardware() {
             Platform::Pico8 => {}
+            // A port's script has no header; its name is the title.
+            Platform::Ports => {}
             Platform::Gba => {
                 if let Some((title, code)) = header_title_code(&self.rom) {
                     self.title = title;

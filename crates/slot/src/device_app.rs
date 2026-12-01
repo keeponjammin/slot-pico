@@ -51,6 +51,17 @@ fn hand_to_pico8(
     Some((compositor, surface))
 }
 
+/// Hands the device to a port and takes it back. slot keeps its window
+/// meanwhile, and renews its surface after: the port has drawn into the
+/// screen since.
+fn hand_to_port(root: &std::path::Path, script: &std::path::Path, surface: &mut dyn Surface) {
+    slot::ports::play(root, script);
+    if let Err(e) = surface.renew() {
+        eprintln!("slot: ports: could not renew the surface: {e}");
+    }
+    eprintln!("slot: ports: slot again at {:.1} ms", slot::boot_time::ms());
+}
+
 pub fn run() {
     slot::boot_time::mark("start");
     let _ = std::thread::Builder::new()
@@ -179,13 +190,21 @@ pub fn run() {
             frontend.restart();
         }
         frontend.set_outside_quitting(slot::pico8::still_quitting());
-        if let Some(launch) = frontend.take_hand_off() {
-            match hand_to_pico8(&root, &launch, compositor, surface, &mut kept) {
-                Some((c, s)) => (compositor, surface) = (c, s),
-                None => return,
+        match frontend.take_hand_off() {
+            Some(slot::outside::Outside::Pico8(launch)) => {
+                match hand_to_pico8(&root, &launch, compositor, surface, &mut kept) {
+                    Some((c, s)) => (compositor, surface) = (c, s),
+                    None => return,
+                }
+                frontend.back_from_outside(&mut input);
+                continue;
             }
-            frontend.back_from_outside(&mut input);
-            continue;
+            Some(slot::outside::Outside::Port(script)) => {
+                hand_to_port(&root, &script, surface.as_mut());
+                frontend.back_from_outside(&mut input);
+                continue;
+            }
+            None => {}
         }
         if frontend.relaunching() {
             frontend.relaunch();

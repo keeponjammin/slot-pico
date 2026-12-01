@@ -5,6 +5,7 @@ use std::path::Path;
 
 use slot::app::{App, Phase};
 use slot::input::evdev::Keymap;
+use slot::outside::Outside;
 use slot::pico8::{self, Launch, Pad};
 use slot_input::Btn;
 use slot_store::{Core, Platform, SlotState};
@@ -552,7 +553,7 @@ fn playing_a_pico8_cart_hands_the_device_over_and_comes_back_to_it() {
     );
     assert_eq!(
         a.take_hand_off(),
-        Some(Launch::Cart(pico8::carts_dir(d.path()).join("jelpi.p8")))
+        Some(Outside::Pico8(Launch::Cart(pico8::carts_dir(d.path()).join("jelpi.p8"))))
     );
     assert!(
         !a.relaunching() && !run.join(pico8::NEXT_FILE).exists(),
@@ -613,8 +614,10 @@ fn hand_off_selected(a: &mut App) -> Launch {
         }
         a.update(1.0 / 60.0);
     }
-    a.take_hand_off()
-        .unwrap_or_else(|| panic!("never handed off: {:?}", a.phase()))
+    match a.take_hand_off() {
+        Some(Outside::Pico8(launch)) => launch,
+        other => panic!("never handed off to PICO-8: {other:?}, {:?}", a.phase()),
+    }
 }
 
 fn one_pico8_cart(root: &Path) {
@@ -687,7 +690,7 @@ fn a_frontend_that_cannot_run_pico8_hands_off_by_exiting() {
     to_pico8_shelf(&mut a);
     let launch = hand_off_selected(&mut a);
     assert!(!a.relaunching());
-    a.hand_off_by_relaunch(&launch);
+    a.hand_off_by_relaunch(&Outside::Pico8(launch.clone()));
     assert!(a.relaunching());
     let next = std::fs::read_to_string(run.join(pico8::NEXT_FILE)).unwrap();
     assert_eq!(Launch::decode(&next), Some(launch));

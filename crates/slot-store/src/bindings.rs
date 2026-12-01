@@ -262,6 +262,8 @@ impl GameButton {
             Platform::Gba | Platform::Gbav => &GameButton::ALL,
             Platform::Gb | Platform::Gbc => &GameButton::GAME_BOY,
             Platform::Pico8 => &GameButton::PICO8,
+            // A port maps the pad itself, through gptokeyb.
+            Platform::Ports => &[],
             #[cfg(feature = "nds")]
             Platform::Nds => &GameButton::ALL,
         }

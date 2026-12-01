@@ -4,7 +4,7 @@ use slot_store::Platform;
 #[test]
 fn every_platform_has_a_directory() {
     let names: Vec<&str> = Platform::ALL.iter().map(|p| p.dir_name()).collect();
-    assert_eq!(names, vec!["GBA", "GBAV", "GBC", "GB", "PICO8"]);
+    assert_eq!(names, vec!["GBA", "GBAV", "GBC", "GB", "PICO8", "PORTS"]);
 }
 
 #[cfg(not(feature = "nds"))]
@@ -17,7 +17,8 @@ fn every_platform_is_a_shelf_of_its_own() {
             Platform::Gbav,
             Platform::Gbc,
             Platform::Gb,
-            Platform::Pico8
+            Platform::Pico8,
+            Platform::Ports
         ]
     );
     for (i, p) in Platform::ALL.iter().enumerate() {
@@ -68,7 +69,8 @@ fn nds_is_a_platform_with_its_own_folder() {
             Platform::Gbav,
             Platform::Gbc,
             Platform::Gb,
-            Platform::Pico8
+            Platform::Pico8,
+            Platform::Ports
         ]
     );
 }
@@ -88,5 +90,19 @@ fn pico8_is_a_platform_with_its_own_folder() {
     assert_eq!(Platform::Pico8.hardware(), Platform::Pico8);
     assert!(Platform::Pico8.accepts(Path::new("celeste.p8.png")));
     assert!(!Platform::Gba.accepts(Path::new("celeste.p8")));
-    assert_eq!(Platform::ALL.last(), Some(&Platform::Pico8));
+    assert_eq!(Platform::ALL.last(), Some(&Platform::Ports));
+}
+
+#[test]
+fn ports_are_scripts_on_a_shelf_of_their_own() {
+    assert_eq!(Platform::Ports.dir_name(), "PORTS");
+    assert_eq!(Platform::Ports.name(), "Ports");
+    assert_eq!(Platform::Ports.hardware(), Platform::Ports);
+    assert!(Platform::Ports.accepts(std::path::Path::new("L'Abbaye des Morts.sh")));
+    assert_eq!(
+        Platform::Ports.stem_of(std::path::Path::new("L'Abbaye des Morts.sh")),
+        Some("L'Abbaye des Morts")
+    );
+    assert!(!Platform::Ports.accepts(std::path::Path::new("abbayedesmorts")));
+    assert!(!Platform::Pico8.accepts(std::path::Path::new("game.sh")));
 }
