@@ -701,6 +701,28 @@ pub fn screenshots_dir(root: &Path) -> PathBuf {
     root.join("Screenshots").join(PLATFORM_DIR)
 }
 
+/// The name slot keeps screenshots of `launch` under, as the shelf lists
+/// its card: the cart's stem, or Splore's card.
+pub fn shot_stem(launch: &Launch) -> Option<String> {
+    match launch {
+        Launch::Cart(path) => slot_store::Platform::Pico8
+            .stem_of(path)
+            .map(str::to_string),
+        Launch::Splore => Some(SPLORE.to_string()),
+    }
+}
+
+/// Where slot's Screenshot shortcut puts a screenshot of `launch` taken at
+/// `millis`, local time: with the cart's other screenshots, those fake-08
+/// takes too, so they show under the cart on the shelf.
+pub fn shot_path(root: &Path, launch: &Launch, millis: i64) -> Option<PathBuf> {
+    let stem = shot_stem(launch)?;
+    Some(
+        slot_store::ShotDir::new(root, slot_store::Platform::Pico8, &stem)
+            .path(&slot_store::shot_stamp(millis)),
+    )
+}
+
 pub fn is_cart(path: &Path) -> bool {
     let name = path
         .file_name()
@@ -1582,16 +1604,19 @@ mod runner {
     use std::os::unix::io::AsRawFd;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use slot_input::{Btn, Context, Gestures, Millis, RawEvent};
+    use slot_input::{Action, Btn, Context, Gestures, Millis, RawEvent};
     use slot_power::Platform as _;
 
     use super::*;
+    use crate::card_log::CardWrites;
     use crate::input::evdev::{decode, Hat, EVENT_BYTES, EV_SW, SW_LID};
     use crate::pico8_hud::{output_volume, Levels, Shared};
     use crate::pico8_menu::{grab, power_off, Menu, Overlay, Saved, Step, Still};
-    use slot_ui::{Hud, HudKind};
+    use crate::shot_writer::{Shot, ShotWriter};
+    use slot_ui::{Hud, HudKind, Toast};
 
     /// Where the menu over PICO-8 draws.
     pub enum Window {
@@ -1837,6 +1862,7 @@ mod runner {
             keymap,
             &mut platform,
             root,
+            launch,
             &mut state,
             shared.as_ref(),
             overlay,
@@ -1945,7 +1971,9 @@ mod runner {
     /// it to quit. POWER turns the screen off and stops it until POWER
     /// again. Closing the lid of a clamshell does the same until it opens.
     /// The volume keys and the brightness shortcuts work as in slot, with
-    /// slot's HUD over the game, when `shared` reaches the shim.
+    /// slot's HUD over the game, when `shared` reaches the shim. The
+    /// Screenshot shortcut keeps what is on screen with the cart's other
+    /// screenshots.
     ///
     /// Returns PICO-8's exit code, or `None` when `leave` let slot have the
     /// screen back while PICO-8 was still quitting.
@@ -1955,6 +1983,7 @@ mod runner {
         keymap: Keymap,
         platform: &mut slot_power::DevicePlatform,
         root: &Path,
+        launch: &Launch,
         state: &mut slot_store::SlotState,
         shared: Option<&Shared>,
         overlay: &mut Option<Overlay>,
@@ -1991,6 +2020,11 @@ mod runner {
         let mut hud = Hud::new();
         let mut hud_drawn: Option<f32> = None;
         let mut unsaved: Option<Millis> = None;
+        let shots = ShotWriter::spawn(Arc::new(CardWrites::default()));
+        let mut last_shot: Option<i64> = None;
+        // When to take the screenshot asked for: at once, or once the shim
+        // has taken the HUD's strip off the game.
+        let mut shot_at: Option<Millis> = None;
         let began = Instant::now();
         let mut quitting: Option<Instant> = None;
         let mut buf = [0u8; EVENT_BYTES * 16];
@@ -2045,7 +2079,7 @@ mod runner {
                     revents: 0,
                 })
                 .collect();
-            let wait = match hud_drawn.is_some_and(|a| a > 0.0) {
+            let wait = match hud_drawn.is_some_and(|a| a > 0.0) || shot_at.is_some() {
                 true => 16,
                 false => 50,
             };
@@ -2087,12 +2121,37 @@ mod runner {
                 }
             }
             if sleep.asleep || quitting.is_some() {
+                shot_at = None;
                 if let Some(s) = shared {
                     update_hud(&mut hud, &mut hud_drawn, overlay, s, now);
                 }
                 continue;
             }
+            if shot_at.is_some_and(|at| now >= at) {
+                shot_at = None;
+                let said = take_shot(root, launch, state, shared, &shots, &mut last_shot);
+                hud.toast(said, now);
+                hud_drawn = None;
+            }
             for action in actions {
+                if action == Action::Screenshot && !menu.is_open() {
+                    if shot_at.is_none() {
+                        shot_at = Some(match (shared, hud_drawn.is_some_and(|a| a > 0.0)) {
+                            // The strip is over the game: off with it first,
+                            // and the shim puts the game back under it on its
+                            // next frame.
+                            (Some(s), true) => {
+                                hud.shown_at = None;
+                                hud.hush();
+                                hud_drawn = Some(0.0);
+                                s.hide();
+                                now + STRIP_OFF_MS
+                            }
+                            _ => now,
+                        });
+                    }
+                    continue;
+                }
                 if let (Some(s), false) = (shared, menu.is_open()) {
                     let headphones = platform.headphones();
                     if let Some(shown) = levels.act(state, headphones, action, now) {
@@ -2245,6 +2304,47 @@ mod runner {
     /// Where the shim finds `HUD_FILE`.
     const HUD_ENV: &str = "SLOT_PICO8_HUD";
     const SAVE_AFTER_MS: Millis = 1000;
+    /// How long a screenshot waits for the shim to take the HUD's strip off
+    /// the game: PICO-8 draws a frame every 16 or 33 ms, and the shim puts
+    /// back what it had under the strip on the first.
+    const STRIP_OFF_MS: Millis = 80;
+
+    /// Keeps the frame on screen, without slot's tint, with the cart's
+    /// screenshots, and says how that went.
+    fn take_shot(
+        root: &Path,
+        launch: &Launch,
+        state: &slot_store::SlotState,
+        shared: Option<&Shared>,
+        shots: &ShotWriter,
+        last: &mut Option<i64>,
+    ) -> Toast {
+        // Only the shim tints the game; without it PICO-8's frames are its own.
+        let gain = match shared {
+            Some(_) => crate::pico8_hud::screen_gain(state),
+            None => [1.0; 3],
+        };
+        let Some((rgba, w, h)) = crate::pico8_menu::screenshot(gain) else {
+            eprintln!("slot: pico8: screenshot: could not read the screen");
+            return Toast::ShotFailed;
+        };
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let mut ms = state.zone.local(wall.as_secs() as i64) * 1000
+            + i64::from(wall.subsec_millis());
+        if let Some(prev) = last.filter(|&prev| ms <= prev) {
+            ms = prev + 1;
+        }
+        let Some(path) = shot_path(root, launch, ms) else {
+            eprintln!("slot: pico8: screenshot: no name for {launch:?}");
+            return Toast::ShotFailed;
+        };
+        eprintln!("slot: pico8: screenshot: {}", path.display());
+        shots.write(Shot { path, w, h, rgba });
+        *last = Some(ms);
+        Toast::ShotCaptured
+    }
 
     /// Keeps the shim's strip in step with `hud`: drawn again whenever its
     /// opacity changes, hidden once it has faded.
@@ -2257,7 +2357,8 @@ mod runner {
     ) {
         let alpha = hud
             .shown_at
-            .map_or(0.0, |at| crate::pico8_hud::hud_alpha(at, now));
+            .map_or(0.0, |at| crate::pico8_hud::hud_alpha(at, now))
+            .max(hud.toast_alpha(now));
         if *drawn == Some(alpha) {
             return;
         }
@@ -2279,6 +2380,9 @@ mod runner {
             return;
         };
         hud.set_icons(o.hud_icons());
+        if let Some(said) = hud.said(now) {
+            hud.set_toasts(o.hud_toasts(said));
+        }
         if let Some((rgba, w, h)) = o.hud_strip(hud, now) {
             shared.show(&rgba, w, h);
         }

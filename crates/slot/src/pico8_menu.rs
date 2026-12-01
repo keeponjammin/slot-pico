@@ -13,8 +13,9 @@ use slot_ui::{QuickRow, QuickValue};
 
 /// The rows PICO-8 gets, laid out as slot's menu over any game: Resume,
 /// Settings and Exit Game, Settings opening Screen, and Screen the panel
-/// along the bottom. slot keeps no save states for it, its screenshots are
-/// PICO-8's own, and of its settings only the shader changes while it plays:
+/// along the bottom. slot keeps no save states for it, its screenshots come
+/// from the Screenshot shortcut rather than a row, and of its settings only
+/// the shader changes while it plays:
 /// the shim draws slot's shaders, and nothing else of the screen.
 pub const ROWS: [QuickRow; 5] = [
     QuickRow::Resume,
@@ -304,7 +305,7 @@ pub fn to_xrgb(rgba: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(unix)]
-pub use screen::{blank, grab, power_off, Kept, Overlay, Saved, Still};
+pub use screen::{blank, grab, power_off, screenshot, Kept, Overlay, Saved, Still};
 
 #[cfg(unix)]
 mod screen {
@@ -318,9 +319,9 @@ mod screen {
     use slot_store::{Cart, Platform, SlotState};
     use slot_ui::{
         draw_corners, ease, footer_ink, icon_face, quick_label_face, quick_legend_faces,
-        quick_pointer_face, quick_value_face, word_ink, Hud, Icon, Printed, QuickMenu,
+        quick_pointer_face, quick_value_face, toast_face, word_ink, Hud, Icon, Printed, QuickMenu,
         QuickMenuFaces, QuickRow, QuickValue,
-        SlotChrome, UndoFace, BOLT_PX, HINT_EDGE, HUD_ICON_PX, HUD_INK, MOUTH_H, PLATE_H,
+        SlotChrome, Toast, UndoFace, BOLT_PX, HINT_EDGE, HUD_ICON_PX, HUD_INK, MOUTH_H, PLATE_H,
     };
 
     use crate::panel_turn::{panel_turn, PanelTurn};
@@ -512,6 +513,27 @@ mod screen {
             let (stride, y0) = self.front?;
             super::frame_rgba_untinted(&self.bytes, stride, y0, w, h, gain)
         }
+    }
+
+    /// The frame on screen as a screenshot: RGBA without `gain`, the tint
+    /// the shim put on it, and its width and height. Reads only the buffer
+    /// on screen. `None` when fb0 is not 32-bit, or on a turned panel, whose
+    /// framebuffer is not the way up the game is seen.
+    pub fn screenshot(gain: [f32; 3]) -> Option<(Vec<u8>, u32, u32)> {
+        let (stride, y0) = front_buffer()?;
+        let (w, h) = visible_size()?;
+        let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+        if turn_of((w, h)) != PanelTurn::None {
+            return None;
+        }
+        // fb0 is slow to read, being uncached: copy the rows in one go
+        // rather than a byte at a time while untinting.
+        let rows = Mapped::open()?
+            .bytes()
+            .get(y0 * stride..(y0 + h as usize) * stride)?
+            .to_vec();
+        let rgba = super::frame_rgba_untinted(&rows, stride, 0, w, h, gain)?;
+        Some((rgba, w, h))
     }
 
     /// One frame as fb0 holds it: the rows of a buffer, graded the way they
@@ -744,6 +766,8 @@ mod screen {
     pub struct Kept {
         faces: QuickMenuFaces,
         icons: Vec<TexId>,
+        /// The toasts the HUD has said so far, uploaded the first time.
+        toasts: Vec<(Toast, TexId)>,
         backdrop: Option<(TexId, u32, u32)>,
         /// PICO-8's screen under the menu, as `super::still_of` makes it.
         still: Option<TexId>,
@@ -765,6 +789,7 @@ mod screen {
             Kept {
                 faces,
                 icons,
+                toasts: Vec::new(),
                 backdrop: None,
                 still: None,
                 mouths: Vec::new(),
@@ -843,6 +868,22 @@ mod screen {
         /// slot's HUD icons, for `Hud::set_icons`.
         pub fn hud_icons(&self) -> Vec<TexId> {
             self.kept.icons.clone()
+        }
+
+        /// Textures for `Hud::set_toasts` with which the HUD can say `said`.
+        /// The runner only ever says one toast at a time, so `said` gets its
+        /// own texture, uploaded once, and stands in for every other.
+        pub fn hud_toasts(&mut self, said: Toast) -> Vec<TexId> {
+            let tex = match self.kept.toasts.iter().find(|(t, _)| *t == said) {
+                Some((_, tex)) => *tex,
+                None => {
+                    let f = toast_face(said);
+                    let tex = self.compositor.create_texture(f.w, f.h, &f.rgba);
+                    self.kept.toasts.push((said, tex));
+                    tex
+                }
+            };
+            vec![tex; Toast::all().len()]
         }
 
         /// The HUD's strip as it would look over a game, premultiplied RGBA

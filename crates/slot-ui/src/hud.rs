@@ -417,7 +417,7 @@ impl Hud {
         fade(shown, now)
     }
 
-    fn toast_alpha(&self, now: Millis) -> f32 {
+    pub fn toast_alpha(&self, now: Millis) -> f32 {
         match self.said {
             Some((toast, shown)) => fade_over(shown, now, toast.hold_ms()),
             None => 0.0,

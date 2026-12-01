@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Changing the shader in the menu over your own copy of PICO-8 now shows the new look on the game under the menu straight away, instead of only once you resume.
+- The Screenshot shortcut now works while your own copy of PICO-8 plays. The screenshot goes with the cart's other screenshots, those taken on fake-08 too, without the blue light filter, and "Screenshot Captured" shows at the top of the screen.
 
 ## [1.16.0.8]
 
