@@ -73,6 +73,9 @@ const DS_INSERT_FLY_S: f32 = 1.8;
 const DS_PART_S: f32 = 0.3;
 const DS_EJECT_FLY_S: f32 = 1.8;
 const DS_CLICK_GAP_S: f32 = 0.53;
+/// A floppy takes its time: its shutter opens on the way in.
+const FLOPPY_INSERT_FLY_S: f32 = 1.1;
+const FLOPPY_EJECT_FLY_S: f32 = 0.8;
 
 pub const POWER_ON_S: f32 = 0.22;
 
@@ -705,6 +708,8 @@ pub struct App {
     outside: Option<crate::outside::Outside>,
     /// Getting the runtime ports need, the first time one is played.
     ports_fetch: Option<crate::ports::Fetch>,
+    /// A floppy's metal shutter alone, which slides open as it goes in.
+    floppy_shutter: Option<TexId>,
     /// The program slot handed the device to has given it back but is still
     /// quitting, holding the sound device: the cart waits in the slot.
     outside_quitting: bool,
@@ -1251,6 +1256,7 @@ impl App {
             relaunching: false,
             outside: None,
             ports_fetch: None,
+            floppy_shutter: None,
             outside_quitting: false,
             repairing: false,
             repair_prompt: false,
@@ -4003,6 +4009,32 @@ impl App {
         }
     }
 
+    pub fn set_floppy_shadow(&mut self, face: TexId) {
+        for (_, shelf) in &mut self.shelves {
+            shelf.set_floppy_shadow(face);
+        }
+    }
+
+    pub fn set_floppy_backing(&mut self, face: TexId) {
+        for (_, shelf) in &mut self.shelves {
+            shelf.set_floppy_backing(face);
+        }
+    }
+
+    pub fn set_floppy_shutter(&mut self, face: TexId) {
+        self.floppy_shutter = Some(face);
+    }
+
+    /// What the floppy `stem` shows as its shutter opens going into the slot.
+    fn floppy_opened(&self, stem: &str) -> Option<(TexId, TexId, TexId)> {
+        let (open, disk) = self.shelf().opened(stem)?;
+        Some((open, disk, self.floppy_shutter?))
+    }
+
+    pub fn set_cart_open(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
+        self.shelves.get_mut(shelf)?.1.set_open(index, tex)
+    }
+
     pub fn set_ground(&mut self, face: TexId) {
         self.ground = Some(face);
     }
@@ -4233,6 +4265,7 @@ impl App {
                 if !keep.contains(&i) {
                     shed.extend(shelf.take_face(i));
                     shed.extend(shelf.take_interior(i));
+                    shed.extend(shelf.take_open(i));
                 }
             }
         }
@@ -7653,7 +7686,7 @@ impl App {
         }
         let mut touched = false;
         let at = self.shelf_at;
-        let fly = self.ds_fly_rates();
+        let fly = self.fly_rates();
         let clicks = self.cart_clicks();
         let held = self.outside_quitting;
         let next = match &mut self.phase {
@@ -8373,10 +8406,13 @@ impl App {
         }
     }
 
-    fn ds_fly_rates(&self) -> (f32, f32) {
-        match self.two_panels && self.ds_seated() {
-            true => (SEATED_AT / DS_INSERT_FLY_S, EJECT_S / DS_EJECT_FLY_S),
-            false => (1.0, 1.0),
+    fn fly_rates(&self) -> (f32, f32) {
+        if self.two_panels && self.ds_seated() {
+            return (SEATED_AT / DS_INSERT_FLY_S, EJECT_S / DS_EJECT_FLY_S);
+        }
+        match self.seated_cart().map(|c| c.platform) {
+            Some(Platform::Ports) => (SEATED_AT / FLOPPY_INSERT_FLY_S, EJECT_S / FLOPPY_EJECT_FLY_S),
+            _ => (1.0, 1.0),
         }
     }
 
@@ -9161,6 +9197,7 @@ impl App {
             game: false,
             over: true,
             behind: self.shelf().behind(stem),
+            open: self.floppy_opened(stem),
             slot: self.slot_faces_for(stem),
             canvas: self.canvas(),
         }
@@ -10574,6 +10611,7 @@ impl App {
                         | Phase::Ejecting { .. }
                 ),
             behind: self.shelf().behind(stem),
+            open: self.floppy_opened(stem),
             slot: self.slot_faces_for(stem),
             canvas: self.canvas(),
         }
@@ -10820,7 +10858,10 @@ impl App {
         let ready = self.core_faces_ready();
 
         if ready {
-            if let Some(tex) = self.core_interior_face {
+            // A floppy's board is its bottom half, plastic and all: the back
+            // plastic under it would only cloud a clear one.
+            let interior = self.core_interior_face.filter(|_| shape != CartShape::Floppy);
+            if let Some(tex) = interior {
                 out.push(Draw::Tex {
                     x: board.x,
                     y: board.y,
@@ -10846,7 +10887,8 @@ impl App {
                     &self.core_gb_chip_faces,
                     self.core_gb_blank_chip_face,
                 ),
-                CartShape::Pico8 => (
+                // A floppy opens bare, with no chips: these go unused.
+                CartShape::Pico8 | CartShape::Floppy => (
                     &self.core_pico8_socket_faces,
                     &self.core_pico8_chip_faces,
                     self.core_pico8_blank_chip_face,
@@ -10857,17 +10899,19 @@ impl App {
                     self.core_blank_chip_face,
                 ),
             };
-            self.draw_board_chip(
-                board,
-                seats(shape),
-                picker.pair(),
-                sockets,
-                picker.chip(now),
-                chips,
-                blank,
-                lift,
-                out,
-            );
+            if picker.has_chips() {
+                self.draw_board_chip(
+                    board,
+                    seats(shape),
+                    picker.pair(),
+                    sockets,
+                    picker.chip(now),
+                    chips,
+                    blank,
+                    lift,
+                    out,
+                );
+            }
         }
 
         self.draw_lid_shadow(shape, shelf, progress, out);
@@ -10902,8 +10946,9 @@ impl App {
             });
         }
 
+        // The legends name the chips: with none to pick, there is nothing to say.
         let legends = &self.core_legend_faces[self.light() as usize];
-        if !legends.is_empty() {
+        if picker.has_chips() && !legends.is_empty() {
             self.draw_spread_legends(legends, self.legend_y(), lift, out);
         }
     }
@@ -11490,14 +11535,21 @@ impl App {
         if crate::pico8::is_splore(&cart.rom) {
             return;
         }
-        // A port has no core to pick.
+        let now = self.now();
+        // A port has no core to pick: its floppy opens only to show its disk.
         if cart.platform == Platform::Ports {
+            let mut picker = CorePicker::bare(now);
+            if self.core_faces_ready() {
+                picker.start(now);
+            }
+            self.core_picker = Some(picker);
+            self.shelf_mut().release_hold();
+            self.play_held = None;
             return;
         }
         let default = self.default_core(cart.platform);
         let seat = slot_store::core_for_platform(&root, &cart.stem, cart.platform, default);
         let seat = crate::pico8::usable(&root, seat);
-        let now = self.now();
         let mut picker = CorePicker::open(Core::pair(cart.platform), seat, now);
         // Without the owner's PICO-8 on the card, its chip cannot be seated.
         if cart.platform == Platform::Pico8 && !crate::pico8::installed(&root) {
@@ -13633,14 +13685,13 @@ impl App {
                     slot_ui::PICO8_LABEL_H,
                 ],
             ),
-            // A port's cart is GBA-shaped until ports have a mould of their own.
             Platform::Ports => (
-                1.0,
+                0.72,
                 [
-                    slot_ui::LABEL_X,
-                    slot_ui::LABEL_Y,
-                    slot_ui::LABEL_W,
-                    slot_ui::LABEL_H,
+                    slot_ui::FLOPPY_LABEL_X,
+                    slot_ui::FLOPPY_LABEL_Y,
+                    slot_ui::FLOPPY_LABEL_W,
+                    slot_ui::FLOPPY_LABEL_H,
                 ],
             ),
         };
@@ -13776,6 +13827,7 @@ impl App {
                 cart.shell = shell;
                 self.orphaned.extend(shelf.take_face(i));
                 self.orphaned.extend(shelf.take_interior(i));
+                self.orphaned.extend(shelf.take_open(i));
             }
         }
         self.core_stale = true;
@@ -15281,6 +15333,7 @@ impl App {
                 game: false,
                 over: true,
                 behind: [None, None],
+                open: None,
                 slot: self.slot_faces,
                 canvas,
             }

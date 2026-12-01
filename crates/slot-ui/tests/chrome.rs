@@ -2,7 +2,7 @@ use slot_store::{Cart, Platform};
 use slot_ui::{
     cart_box, edge, foot_y, housing, icon_box, opening, recess, seated_box, Canvas, Draw, Shelf,
     SlotChrome, TexId, ALERT_PX, CART_H, CART_W, GB_LABEL_H, GB_LABEL_Y, LABEL_H, LABEL_Y, MOUTH_H,
-    OUT_H, OUT_W,
+    OUT_H, OUT_W, shutter_open,
 };
 
 const CENTRED: f32 = (OUT_W - CART_W) as f32 / 2.0;
@@ -33,6 +33,19 @@ fn pak() -> Cart {
         code: String::new(),
         shell: None,
         title: "TETRIS".into(),
+        tags: Vec::new(),
+    }
+}
+
+fn floppy() -> Cart {
+    Cart {
+        platform: Platform::Ports,
+        stem: "L'Abbaye des Morts".into(),
+        rom: "Games/PORTS/L'Abbaye des Morts.sh".into(),
+        label: None,
+        code: String::new(),
+        shell: None,
+        title: String::new(),
         tags: Vec::new(),
     }
 }
@@ -156,6 +169,7 @@ fn chrome_into(c: &Cart, seat: f32, out: &mut Vec<Draw>) {
         game: true,
         over: true,
         behind: [None, None],
+        open: None,
         slot: None,
         canvas: Canvas::FRAMED,
     }
@@ -189,6 +203,7 @@ fn a_cart_the_row_had_not_finished_moving_slides_across_as_it_goes_in() {
             game: false,
             over: true,
             behind: [None, None],
+            open: None,
             slot: None,
             canvas: Canvas::FRAMED,
         }
@@ -249,6 +264,7 @@ fn draw_powering_on(t: f32, out: &mut Vec<Draw>) {
         game: true,
         over: true,
         behind: [None, None],
+        open: None,
         slot: None,
         canvas: Canvas::FRAMED,
     }
@@ -717,6 +733,7 @@ fn a_clear_carts_board_goes_into_the_slot_and_comes_out_with_it() {
                 game: false,
                 over: false,
                 behind: [Some(interior), Some(board)],
+                open: None,
                 slot: None,
                 canvas: Canvas::FRAMED,
             }
@@ -747,4 +764,28 @@ fn a_clear_carts_board_goes_into_the_slot_and_comes_out_with_it() {
             );
         }
     }
+}
+
+#[test]
+fn a_floppy_rests_on_the_lip_while_its_shutter_opens_then_goes_in() {
+    let f = floppy();
+    let lip = OUT_H as f32 - MOUTH_H;
+    let foot = |t: f32| {
+        let q = cart_quad(&f, t);
+        q.y + q.h
+    };
+    // From the shutter's first move to its last, it stays on the lip, only
+    // giving a little under the drive's push.
+    for s in 0..=24 {
+        let t = 0.45 + 0.01 * s as f32;
+        let at = foot(t);
+        assert!(
+            at >= lip - 0.5 && at <= lip + 10.0,
+            "at seat {t} its foot is at {at}, the lip at {lip}"
+        );
+    }
+    assert_eq!(shutter_open(0.45), 0.0);
+    assert_eq!(shutter_open(0.69), 1.0);
+    // Then the drive draws it in.
+    assert!(foot(0.9) > lip + 40.0, "it goes in after the shutter is open");
 }

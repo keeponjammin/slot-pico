@@ -45,7 +45,7 @@ pub fn box_size(platform: Platform) -> (u32, u32) {
         Platform::Nds => (318, 282),
         Platform::Gb | Platform::Gbc => (312, 277),
         Platform::Pico8 => crate::pico8_cart::PICO8_BOX,
-        Platform::Ports => (318, 282),
+        Platform::Ports => crate::floppy_cart::FLOPPY_BOX,
     }
 }
 
@@ -72,14 +72,18 @@ pub struct Shelf {
     faces: Vec<Option<TexId>>,
     wrapped: Vec<Option<TexId>>,
     interiors: Vec<Option<TexId>>,
+    /// For floppies: the face with the shutter slid away, as it opens going in.
+    opens: Vec<Option<TexId>>,
     shadow: Option<TexId>,
     gb_shadow: Option<TexId>,
     gbc_shadow: Option<TexId>,
     pico8_shadow: Option<TexId>,
+    floppy_shadow: Option<TexId>,
     backing: Option<TexId>,
     gb_backing: Option<TexId>,
     gbc_backing: Option<TexId>,
     pico8_backing: Option<TexId>,
+    floppy_backing: Option<TexId>,
     hearted: Vec<bool>,
     heart: Option<(TexId, f32, f32)>,
     ride: f32,
@@ -94,6 +98,7 @@ impl Shelf {
             faces: vec![None; carts.len()],
             wrapped: vec![None; carts.len()],
             interiors: vec![None; carts.len()],
+            opens: vec![None; carts.len()],
             hearted: vec![false; carts.len()],
             heart: None,
             carts,
@@ -103,10 +108,12 @@ impl Shelf {
             gb_shadow: None,
             gbc_shadow: None,
             pico8_shadow: None,
+            floppy_shadow: None,
             backing: None,
             gb_backing: None,
             gbc_backing: None,
             pico8_backing: None,
+            floppy_backing: None,
             ride: 0.0,
             vel: 0.0,
             held: None,
@@ -124,6 +131,7 @@ impl Shelf {
             CartShape::Gb(GbShell::Notched) => self.gb_shadow,
             CartShape::Gb(GbShell::Rounded) => self.gbc_shadow,
             CartShape::Pico8 => self.pico8_shadow,
+            CartShape::Floppy => self.floppy_shadow,
         }
     }
 
@@ -133,6 +141,7 @@ impl Shelf {
             CartShape::Gb(GbShell::Notched) => self.gb_backing,
             CartShape::Gb(GbShell::Rounded) => self.gbc_backing,
             CartShape::Pico8 => self.pico8_backing,
+            CartShape::Floppy => self.floppy_backing,
         }
     }
 
@@ -144,6 +153,7 @@ impl Shelf {
         let mut faces = vec![None; carts.len()];
         let mut wrapped = vec![None; carts.len()];
         let mut interiors = vec![None; carts.len()];
+        let mut opens = vec![None; carts.len()];
         let mut kept = vec![false; self.carts.len()];
         for (to, cart) in carts.iter().enumerate() {
             let from =
@@ -155,17 +165,20 @@ impl Shelf {
                 faces[to] = self.faces[from].take();
                 wrapped[to] = self.wrapped[from].take();
                 interiors[to] = self.interiors[from].take();
+                opens[to] = self.opens[from].take();
             }
         }
         let old: Vec<TexId> = self
             .faces
             .drain(..)
             .chain(self.interiors.drain(..))
+            .chain(self.opens.drain(..))
             .flatten()
             .collect();
         self.faces = faces;
         self.wrapped = wrapped;
         self.interiors = interiors;
+        self.opens = opens;
         self.hearted = vec![false; carts.len()];
         self.carts = carts;
         self.held = None;
@@ -179,10 +192,12 @@ impl Shelf {
             gb_shadow: self.gb_shadow,
             gbc_shadow: self.gbc_shadow,
             pico8_shadow: self.pico8_shadow,
+            floppy_shadow: self.floppy_shadow,
             backing: self.backing,
             gb_backing: self.gb_backing,
             gbc_backing: self.gbc_backing,
             pico8_backing: self.pico8_backing,
+            floppy_backing: self.floppy_backing,
             heart: self.heart,
             ..Shelf::new(Vec::new())
         }
@@ -199,6 +214,7 @@ impl Shelf {
         self.faces.swap(at, to);
         self.wrapped.swap(at, to);
         self.interiors.swap(at, to);
+        self.opens.swap(at, to);
         self.hearted.swap(at, to);
         self.index = to;
         self.ride += by as f32;
@@ -213,6 +229,7 @@ impl Shelf {
         self.faces.swap(at, to);
         self.wrapped.swap(at, to);
         self.interiors.swap(at, to);
+        self.opens.swap(at, to);
         self.hearted.swap(at, to);
         if self.index == at {
             self.ride += to as f32 - at as f32;
@@ -265,6 +282,14 @@ impl Shelf {
         self.pico8_backing = Some(face);
     }
 
+    pub fn set_floppy_shadow(&mut self, face: TexId) {
+        self.floppy_shadow = Some(face);
+    }
+
+    pub fn set_floppy_backing(&mut self, face: TexId) {
+        self.floppy_backing = Some(face);
+    }
+
     pub fn set_faces(&mut self, faces: Vec<TexId>) {
         let mut faces = faces.into_iter();
         for face in &mut self.faces {
@@ -296,6 +321,22 @@ impl Shelf {
 
     pub fn take_interior(&mut self, i: usize) -> Option<TexId> {
         self.interiors.get_mut(i).and_then(Option::take)
+    }
+
+    pub fn set_open(&mut self, i: usize, tex: TexId) -> Option<TexId> {
+        self.opens.get_mut(i).and_then(|f| f.replace(tex))
+    }
+
+    pub fn take_open(&mut self, i: usize) -> Option<TexId> {
+        self.opens.get_mut(i).and_then(Option::take)
+    }
+
+    /// What a floppy shows as its shutter opens: the face with the shutter slid
+    /// away, and the disk behind it. None for a cart, or a floppy not built yet.
+    pub fn opened(&self, stem: &str) -> Option<(TexId, TexId)> {
+        let i = self.carts.iter().position(|c| c.stem == stem)?;
+        let open = self.opens.get(i).copied().flatten()?;
+        Some((open, self.floppy_backing?))
     }
 
     pub fn take_face(&mut self, i: usize) -> Option<TexId> {

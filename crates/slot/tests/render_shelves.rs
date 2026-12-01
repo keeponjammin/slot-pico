@@ -815,6 +815,7 @@ fn both_cartridges_go_into_the_slot_at_their_own_size() {
                     game: false,
                     over: true,
                     behind: [None, None],
+                    open: None,
                     slot,
                     canvas: Canvas::FRAMED,
                 }
@@ -888,6 +889,7 @@ fn no_frame_of_the_travel_jumps_further_than_the_cartridge_is_tall() {
                     game: false,
                     over: true,
                     behind: [None, None],
+                    open: None,
                     slot: None,
                     canvas: Canvas::FRAMED,
                 }

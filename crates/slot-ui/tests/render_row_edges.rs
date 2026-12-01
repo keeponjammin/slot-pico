@@ -185,6 +185,7 @@ fn the_slot_takes_over_the_cart_where_the_row_had_it() {
         game: false,
         over: true,
         behind: [None, None],
+        open: None,
         slot: None,
         canvas: Canvas::FRAMED,
     }

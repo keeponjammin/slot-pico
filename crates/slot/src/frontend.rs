@@ -809,6 +809,15 @@ impl Frontend {
         let board = slot_ui::cart_backing(slot_ui::CartShape::Pico8);
         let id = compositor.create_texture(board.w, board.h, &board.rgba);
         self.session.app_mut().set_pico8_cart_backing(id);
+        let shadow = slot_ui::shape_shadow(slot_ui::CartShape::Floppy);
+        let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
+        self.session.app_mut().set_floppy_shadow(id);
+        let disk = slot_ui::cart_backing(slot_ui::CartShape::Floppy);
+        let id = compositor.create_texture(disk.w, disk.h, &disk.rgba);
+        self.session.app_mut().set_floppy_backing(id);
+        let shutter = slot_ui::floppy_shutter_face();
+        let id = compositor.create_texture(shutter.w, shutter.h, &shutter.rgba);
+        self.session.app_mut().set_floppy_shutter(id);
         let slot = {
             let mut upload =
                 |bytes: &[u8]| compositor.create_texture(slot_ui::SLOT_W, slot_ui::SLOT_H, bytes);

@@ -6,6 +6,7 @@ use crate::cart::{
     cart_shape, clean_label, shaped_backing, CartFace, CartShape, CART_H, CART_W, GB_CART_H,
     GB_CART_W,
 };
+use crate::floppy_cart::{FLOPPY_CART_H, FLOPPY_CART_W};
 use crate::pico8_cart::{
     pixel_text_w, print_pixels, PICO8_BOARD_REST_H, PICO8_BOARD_Y, PICO8_CART_H, PICO8_CART_W,
     PICO8_CHIP_H, PICO8_CHIP_W, PICO8_LID_REST_H, PICO8_LID_REST_Y, PICO8_SEAT_X, PICO8_SEAT_Y,
@@ -90,6 +91,10 @@ pub fn board_face(cart: &Cart) -> CartFace {
         CartShape::Gba => {}
         shape @ CartShape::Gb(_) => return shaped_backing(bitmaps::gb_board_empty(), shape),
         CartShape::Pico8 => return shaped_backing(bitmaps::pico8_board_empty(), CartShape::Pico8),
+        // A floppy has no board: it opens on its disk, lying in the bottom half.
+        CartShape::Floppy => {
+            return crate::floppy_cart::floppy_board(&crate::shell::shell_for(cart))
+        }
     }
     let mut face = CartFace {
         rgba: bitmaps::board().to_vec(),
@@ -290,6 +295,7 @@ pub fn shelf_cart_shaped(canvas: Canvas, shape: CartShape, x: f32, scale: f32) -
         CartShape::Gba => return shelf_cart_at(canvas, x, scale),
         CartShape::Gb(_) => (GB_CART_W as f32, GB_CART_H as f32),
         CartShape::Pico8 => (PICO8_CART_W as f32, PICO8_CART_H as f32),
+        CartShape::Floppy => (FLOPPY_CART_W as f32, FLOPPY_CART_H as f32),
     };
     let (w, h) = (cw * scale, ch * scale);
     Placed {
@@ -320,6 +326,11 @@ pub fn board_from_shaped(
             PICO8_BOARD_Y,
             PICO8_BOARD_REST_H,
         ),
+        CartShape::Floppy => (
+            FLOPPY_CART_W as f32 / FLOPPY_CART_H as f32,
+            PICO8_BOARD_Y,
+            PICO8_BOARD_REST_H,
+        ),
     };
     let w = tall * aspect;
     let rest = Placed {
@@ -347,6 +358,12 @@ pub fn lid_from_shaped(
         ),
         CartShape::Pico8 => (
             PICO8_CART_W as f32 / PICO8_CART_H as f32,
+            PICO8_SLIDE_UP,
+            PICO8_LID_REST_Y,
+            PICO8_LID_REST_H,
+        ),
+        CartShape::Floppy => (
+            FLOPPY_CART_W as f32 / FLOPPY_CART_H as f32,
             PICO8_SLIDE_UP,
             PICO8_LID_REST_Y,
             PICO8_LID_REST_H,
@@ -434,6 +451,7 @@ pub fn seats(shape: CartShape) -> Seats {
         CartShape::Gba => GBA_SEATS,
         CartShape::Gb(_) => GB_SEATS,
         CartShape::Pico8 => PICO8_SEATS,
+        CartShape::Floppy => PICO8_SEATS,
     }
 }
 

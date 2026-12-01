@@ -108,14 +108,9 @@ pub fn layout(canvas_w: f32, platform: Platform) -> Layout {
             if narrow { 248.0 } else { slot_ui::PICO8_CART_W as f32 },
             slot_ui::PICO8_CART_H as f32 / slot_ui::PICO8_CART_W as f32,
         ),
-        // A port's cart is GBA-shaped until ports have a mould of their own.
         Platform::Ports => (
-            if narrow {
-                268.0
-            } else {
-                slot_ui::CART_W as f32
-            },
-            slot_ui::CART_H as f32 / slot_ui::CART_W as f32,
+            if narrow { 248.0 } else { slot_ui::FLOPPY_CART_W as f32 },
+            slot_ui::FLOPPY_CART_H as f32 / slot_ui::FLOPPY_CART_W as f32,
         ),
     };
     let inset = match platform {
@@ -135,7 +130,7 @@ pub fn layout(canvas_w: f32, platform: Platform) -> Layout {
         Platform::Nds => slot_ui::DS_LABEL_W as f32 / slot_ui::DS_CART_W as f32,
         Platform::Gb | Platform::Gbc => slot_ui::GB_LABEL_W as f32 / GB_CART_W as f32,
         Platform::Pico8 => slot_ui::PICO8_LABEL_W as f32 / slot_ui::PICO8_CART_W as f32,
-        Platform::Ports => slot_ui::LABEL_W as f32 / slot_ui::CART_W as f32,
+        Platform::Ports => slot_ui::FLOPPY_LABEL_W as f32 / slot_ui::FLOPPY_CART_W as f32,
     };
     let printer = w * sticker + 2.0 * (SLIP_PAD + PRINTER_LIP);
     let margin = ((canvas_w - wide - printer) / 3.0).floor().max(EDGE);
@@ -737,6 +732,12 @@ pub fn well_of(cart: &slot_store::Cart) -> [u32; 4] {
             slot_ui::PICO8_LABEL_W,
             slot_ui::PICO8_LABEL_H,
         ],
+        slot_ui::CartShape::Floppy => [
+            slot_ui::FLOPPY_LABEL_X,
+            slot_ui::FLOPPY_LABEL_Y,
+            slot_ui::FLOPPY_LABEL_W,
+            slot_ui::FLOPPY_LABEL_H,
+        ],
     }
 }
 
@@ -747,7 +748,7 @@ pub fn shelf_rect(canvas: slot_gfx::Canvas, cart: &slot_store::Cart) -> [f32; 4]
         Platform::Nds => (slot_ui::DS_CART_W as f32, slot_ui::DS_CART_H as f32),
         Platform::Gb | Platform::Gbc => (GB_CART_W as f32, GB_CART_H as f32),
         Platform::Pico8 => (slot_ui::PICO8_CART_W as f32, slot_ui::PICO8_CART_H as f32),
-        Platform::Ports => (slot_ui::CART_W as f32, slot_ui::CART_H as f32),
+        Platform::Ports => (slot_ui::FLOPPY_CART_W as f32, slot_ui::FLOPPY_CART_H as f32),
     };
     [(canvas.w - w) / 2.0, slot_ui::rest_y(canvas, h), w, h]
 }

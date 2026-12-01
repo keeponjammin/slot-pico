@@ -5,6 +5,10 @@ use slot_store::{Cart, Outline, Platform};
 use crate::art;
 use crate::bitmaps::{self, Mould};
 use crate::board::{BOARD_H, BOARD_W};
+use crate::floppy_cart::{
+    floppy_cart_mask, put_shutter, FLOPPY_CART_H, FLOPPY_CART_W, FLOPPY_LABEL_H, FLOPPY_LABEL_W,
+    FLOPPY_LABEL_X, FLOPPY_LABEL_Y, FLOPPY_SEATED_H,
+};
 use crate::pico8_cart::{
     pico8_cart_mask, print_strip, PICO8_CART_H, PICO8_CART_W, PICO8_LABEL_H, PICO8_LABEL_W,
     PICO8_LABEL_X, PICO8_LABEL_Y, PICO8_SEATED_H,
@@ -77,14 +81,17 @@ pub enum CartShape {
     Gba,
     Gb(GbShell),
     Pico8,
+    /// A 3.5" floppy disk, which ports come on.
+    Floppy,
 }
 
 impl CartShape {
-    pub const ALL: [CartShape; 4] = [
+    pub const ALL: [CartShape; 5] = [
         CartShape::Gba,
         CartShape::Gb(GbShell::Notched),
         CartShape::Gb(GbShell::Rounded),
         CartShape::Pico8,
+        CartShape::Floppy,
     ];
 
     /// A cart that stands tall on the shelf, as a pak or a PICO-8 cart does, rather than lying
@@ -98,6 +105,7 @@ impl CartShape {
             CartShape::Gba => Shape::Gba,
             CartShape::Gb(shell) => Shape::Gb(shell),
             CartShape::Pico8 => Shape::Pico8,
+            CartShape::Floppy => Shape::Floppy,
         }
     }
 }
@@ -106,6 +114,7 @@ enum Shape {
     Gba,
     Gb(GbShell),
     Pico8,
+    Floppy,
     #[cfg(feature = "nds")]
     Ds,
 }
@@ -153,8 +162,7 @@ pub fn shelf_shape(cart: &Cart) -> (CartShape, bool) {
         #[cfg(feature = "nds")]
         (Platform::Nds, _) => CartShape::Gba,
         (Platform::Pico8, _) => CartShape::Pico8,
-        // Until ports have a mould of their own.
-        (Platform::Ports, _) => CartShape::Gba,
+        (Platform::Ports, _) => CartShape::Floppy,
         (_, Some(Outline::Notched)) => CartShape::Gb(GbShell::Notched),
         (_, Some(Outline::Rounded)) => CartShape::Gb(GbShell::Rounded),
         _ => match slot_store::header_index::peek_gb_header(&cart.rom).flatten() {
@@ -170,7 +178,7 @@ pub fn shelf_shape(cart: &Cart) -> (CartShape, bool) {
 pub fn cart_shape(cart: &Cart) -> CartShape {
     match cart.platform {
         Platform::Pico8 => CartShape::Pico8,
-        Platform::Ports => CartShape::Gba,
+        Platform::Ports => CartShape::Floppy,
         _ => gb_shell_of(cart).map_or(CartShape::Gba, CartShape::Gb),
     }
 }
@@ -247,6 +255,14 @@ fn spec(shape: Shape) -> Spec {
             mould: Mould::Pico8,
             paint: bitmaps::pico8_cart(),
         },
+        Shape::Floppy => Spec {
+            w: FLOPPY_CART_W,
+            h: FLOPPY_CART_H,
+            label: (FLOPPY_LABEL_X, FLOPPY_LABEL_Y, FLOPPY_LABEL_W, FLOPPY_LABEL_H),
+            mask: floppy_cart_mask(),
+            mould: Mould::Floppy,
+            paint: bitmaps::floppy_neutral(),
+        },
         #[cfg(feature = "nds")]
         Shape::Ds => Spec {
             w: bitmaps::DS_CART_W,
@@ -277,8 +293,11 @@ pub fn seated_box(platform: Platform) -> (u32, u32) {
             (PICO8_SEATED_H * PICO8_CART_W + PICO8_CART_H / 2) / PICO8_CART_H,
             PICO8_SEATED_H,
         ),
-        // A port's cart is GBA-shaped until ports have a mould of their own.
-        Platform::Ports => (SEATED_W, SEATED_H),
+        // A floppy stands as a PICO-8 cart does: its own width, from its own shape.
+        Platform::Ports => (
+            (FLOPPY_SEATED_H * FLOPPY_CART_W + FLOPPY_CART_H / 2) / FLOPPY_CART_H,
+            FLOPPY_SEATED_H,
+        ),
     }
 }
 
@@ -289,7 +308,7 @@ pub fn cart_box(platform: Platform) -> (u32, u32) {
         Platform::Nds => Shape::Ds,
         Platform::Gb | Platform::Gbc => Shape::Gb(GbShell::Notched),
         Platform::Pico8 => Shape::Pico8,
-        Platform::Ports => Shape::Gba,
+        Platform::Ports => Shape::Floppy,
     });
     (s.w, s.h)
 }
@@ -331,6 +350,13 @@ pub fn shows_interior(cart: &Cart) -> bool {
     is_clear(cart)
 }
 
+/// A floppy's `face` with its shutter slid open, for the slot to show as it
+/// goes in. Nothing else opens.
+pub fn cart_opened(cart: &Cart, face: &CartFace) -> Option<CartFace> {
+    (shelf_shape(cart).0 == CartShape::Floppy)
+        .then(|| crate::floppy_cart::floppy_opened(face, &shell_for(cart)))
+}
+
 /// The back plastic, with the game's colour blended onto it by the same overlay as the shells, at
 /// 80% opacity. A GBA cart uses `gba_interior.png`, a Game Boy pak `gb_interior.png`, and a Game
 /// Boy Color pak `gbc_interior.png`. Same size as that cart's board and face.
@@ -349,6 +375,10 @@ pub fn cart_interior(cart: &Cart) -> CartFace {
         CartShape::Pico8 => {
             let s = spec(Shape::Pico8);
             (bitmaps::pico8_interior(), s.w, s.h, Some(s.mask))
+        }
+        CartShape::Floppy => {
+            let s = spec(Shape::Floppy);
+            (bitmaps::floppy_interior(), s.w, s.h, Some(s.mask))
         }
     };
     let mut rgba = src.to_vec();
@@ -379,6 +409,8 @@ pub fn cart_backing(shape: CartShape) -> CartFace {
         },
         CartShape::Gb(shell) => gb_backing(bitmaps::gb_board(), shell),
         CartShape::Pico8 => shaped_backing(bitmaps::pico8_board(), CartShape::Pico8),
+        // A clear floppy shows its magnetic disk.
+        CartShape::Floppy => shaped_backing(bitmaps::floppy_disk(), CartShape::Floppy),
     }
 }
 
@@ -577,6 +609,7 @@ pub fn neutral_shell(mould: Mould, clear: bool) -> Vec<u8> {
         Mould::Notched => Shape::Gb(GbShell::Notched),
         Mould::Rounded => Shape::Gb(GbShell::Rounded),
         Mould::Pico8 => Shape::Pico8,
+        Mould::Floppy => Shape::Floppy,
         #[cfg(feature = "nds")]
         Mould::Ds => Shape::Ds,
     };
@@ -643,6 +676,8 @@ fn dress(s: &Spec, rgba: &mut [u8]) {
         Mould::Notched => "GAME BOY",
         Mould::Rounded => "GAME BOY COLOR",
         Mould::Pico8 => "PICO-8",
+        // A floppy carries no console's name.
+        Mould::Floppy => return,
         #[cfg(feature = "nds")]
         Mould::Ds => "NINTENDO DS",
     };
@@ -711,7 +746,7 @@ const NEUTRAL: u8 = 128;
 /// colour the blend layer. A base of 50% grey gives the colour exactly, a darker base darkens it
 /// toward black and a lighter base lightens it toward white, so the shell's highlights, shadows
 /// and embossed console name all follow whatever colour the game sets.
-fn overlay(base: u8, colour: u8) -> u8 {
+pub(crate) fn overlay(base: u8, colour: u8) -> u8 {
     let (base, colour) = (i32::from(base), i32::from(colour));
     let out = if base >= i32::from(NEUTRAL) {
         colour + ((255 - colour) * (base - i32::from(NEUTRAL)) + 63) / 127
@@ -740,9 +775,13 @@ fn shell_face_of(s: &Spec, shell: &Shell, bare: bool) -> CartFace {
     // stays the grey of the asset. A clear shell is its own asset with real transparency: what the
     // compositor drew underneath (the board) shows through and stays put while the shell moves.
     let (lx, ly, lw, lh) = s.label;
+    // A floppy's label is a paper sticker, there whatever is on it: written on
+    // by hand it is still paper, never the plastic under it.
+    let paper = s.mould == Mould::Floppy;
+    let in_label = |x: u32, y: u32| (lx..lx + lw).contains(&x) && (ly..ly + lh).contains(&y);
     for y in 0..s.h {
         for x in 0..s.w {
-            let on_label = !bare && (lx..lx + lw).contains(&x) && (ly..ly + lh).contains(&y);
+            let on_label = (!bare || paper) && in_label(x, y);
             let i = ((y * s.w + x) * 4) as usize;
             if !on_label {
                 for c in 0..3 {
@@ -764,7 +803,7 @@ fn shell_face_of(s: &Spec, shell: &Shell, bare: bool) -> CartFace {
     if shell.finish == Finish::Glitter {
         for y in 0..s.h {
             for x in 0..s.w {
-                if !fleck(x, y) {
+                if !fleck(x, y) || (paper && in_label(x, y)) {
                     continue;
                 }
                 let i = ((y * s.w + x) * 4) as usize;
@@ -777,10 +816,31 @@ fn shell_face_of(s: &Spec, shell: &Shell, bare: bool) -> CartFace {
             }
         }
     }
+    // A floppy's shutter is metal: it goes over the coloured plastic as it is.
+    if s.mould == Mould::Floppy {
+        put_shutter(&mut rgba);
+    }
     CartFace {
         rgba,
         w: s.w,
         h: s.h,
+    }
+}
+
+/// One pixel of a neutral shell asset, `px`, at (`x`, `y`), painted as
+/// `shell_face_of` paints plastic: the shell's colour, see-through if it is
+/// clear, and a fleck of glitter where one falls.
+pub(crate) fn paint_plastic(shell: &Shell, x: u32, y: u32, px: &mut [u8]) {
+    for (p, c) in px[..3].iter_mut().zip(shell.colour) {
+        *p = overlay(*p, c);
+    }
+    if shell.finish != Finish::Solid {
+        px[3] = ((u32::from(px[3]) * u32::from(CLEAR_ALPHA) + 127) / 255) as u8;
+    }
+    if shell.finish == Finish::Glitter && px[3] != 0 && fleck(x, y) {
+        let body = [px[0], px[1], px[2]];
+        px[..3].copy_from_slice(&lerp(body, [0xff; 3], 100, 255));
+        px[3] = 255;
     }
 }
 

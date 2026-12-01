@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 
+use crate::floppy_cart::{FLOPPY_CART_H, FLOPPY_CART_W};
 use crate::pico8_cart::{PICO8_CART_H, PICO8_CART_W, PICO8_CHIP_H, PICO8_CHIP_W};
 use slot_gfx::OUT_W;
 
@@ -11,6 +12,7 @@ pub enum Mould {
     Notched,
     Rounded,
     Pico8,
+    Floppy,
     #[cfg(feature = "nds")]
     Ds,
 }
@@ -48,6 +50,11 @@ const GBC_INTERIOR_PNG: &[u8] = include_bytes!("../../../assets/gbc_interior.png
 const PICO8_INTERIOR_PNG: &[u8] = include_bytes!("../../../assets/pico8_interior.png");
 const PICO8_BOARD_PNG: &[u8] = include_bytes!("../../../assets/pico8_board.png");
 const PICO8_BOARD_EMPTY_PNG: &[u8] = include_bytes!("../../../assets/pico8_board_empty.png");
+const FLOPPY_NEUTRAL_PNG: &[u8] = include_bytes!("../../../assets/floppy_neutral.png");
+const FLOPPY_SHUTTER_PNG: &[u8] = include_bytes!("../../../assets/floppy_shutter.png");
+const FLOPPY_OPEN_PNG: &[u8] = include_bytes!("../../../assets/floppy_open.png");
+const FLOPPY_DISK_PNG: &[u8] = include_bytes!("../../../assets/floppy_disk.png");
+const FLOPPY_INTERIOR_PNG: &[u8] = include_bytes!("../../../assets/floppy_interior.png");
 const PICO8_CHIP_PNG: &[u8] = include_bytes!("../../../assets/pico8_chip.png");
 const GB_BOARD_PNG: &[u8] = include_bytes!("../../../assets/gb_board.png");
 const GB_BOARD_EMPTY_PNG: &[u8] = include_bytes!("../../../assets/gb_board_empty.png");
@@ -204,6 +211,37 @@ pub fn pico8_board() -> &'static [u8] {
 pub fn pico8_board_empty() -> &'static [u8] {
     static P: OnceLock<Vec<u8>> = OnceLock::new();
     load(PICO8_BOARD_EMPTY_PNG, PICO8_CART_W, PICO8_CART_H, &P)
+}
+
+/// A floppy's shell, 50% grey for the shell colour, from `assets/floppy_neutral.png`.
+pub fn floppy_neutral() -> &'static [u8] {
+    static P: OnceLock<Vec<u8>> = OnceLock::new();
+    load(FLOPPY_NEUTRAL_PNG, FLOPPY_CART_W, FLOPPY_CART_H, &P)
+}
+
+/// A floppy's metal shutter, in its own colours, from `assets/floppy_shutter.png`.
+pub fn floppy_shutter() -> &'static [u8] {
+    static P: OnceLock<Vec<u8>> = OnceLock::new();
+    load(FLOPPY_SHUTTER_PNG, FLOPPY_CART_W, FLOPPY_CART_H, &P)
+}
+
+/// A floppy's shell with the shutter slid away, its opening clear, from
+/// `assets/floppy_open.png`. 50% grey, as `floppy_neutral`.
+pub fn floppy_open() -> &'static [u8] {
+    static P: OnceLock<Vec<u8>> = OnceLock::new();
+    load(FLOPPY_OPEN_PNG, FLOPPY_CART_W, FLOPPY_CART_H, &P)
+}
+
+/// The magnetic disk behind a clear floppy's plastic, from `assets/floppy_disk.png`.
+pub fn floppy_disk() -> &'static [u8] {
+    static P: OnceLock<Vec<u8>> = OnceLock::new();
+    load(FLOPPY_DISK_PNG, FLOPPY_CART_W, FLOPPY_CART_H, &P)
+}
+
+/// The back of a floppy's shell, seen through clear plastic, from `assets/floppy_interior.png`.
+pub fn floppy_interior() -> &'static [u8] {
+    static P: OnceLock<Vec<u8>> = OnceLock::new();
+    load(FLOPPY_INTERIOR_PNG, FLOPPY_CART_W, FLOPPY_CART_H, &P)
 }
 
 /// A PICO-8 core's chip, from `assets/pico8_chip.png`, its name left off.
@@ -439,6 +477,8 @@ pub fn shell_asset(mould: Mould, clear: bool) -> &'static [u8] {
         (Mould::Rounded, true) => (GBC_CLEAR_PNG, GB_CART_W, GB_CART_H, &GBC_CLEAR),
         // One raster for both: its clear shell is the same plastic.
         (Mould::Pico8, _) => (PICO8_SHELL_PNG, PICO8_CART_W, PICO8_CART_H, &PICO8),
+        // A clear floppy is the same plastic too, the disk behind it shown by its backing.
+        (Mould::Floppy, _) => return floppy_neutral(),
         #[cfg(feature = "nds")]
         (Mould::Ds, _) => return ds_cart(),
     };

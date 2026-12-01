@@ -167,6 +167,50 @@ fn a_port_with_the_runtime_goes_into_the_slot_and_is_handed_off() {
 }
 
 #[test]
+fn start_opens_a_floppy_on_its_disk_and_either_button_closes_it() {
+    let d = TempDir::new().unwrap();
+    slot::root::ensure(d.path());
+    std::fs::write(
+        ports::ports_dir(d.path()).join("Abbaye.sh"),
+        b"#!/bin/bash
+",
+    )
+    .unwrap();
+    std::fs::write(d.path().join("Games/GBA/Emerald.gba"), [0u8; 512]).unwrap();
+    common::clocked(d.path());
+    let mut a = App::boot(d.path());
+    to_ports_shelf(&mut a);
+    let settle = |a: &mut App| {
+        for _ in 0..30 {
+            a.update(1.0 / 60.0);
+        }
+    };
+
+    for close in [Btn::A, Btn::B] {
+        common::through(&mut a, Btn::Start);
+        settle(&mut a);
+        assert!(a.core_picker().is_some(), "START opens the floppy");
+        // Nothing to pick: left and right leave it as it is.
+        let open = a.core_picker();
+        common::through(&mut a, Btn::Left);
+        common::through(&mut a, Btn::Right);
+        assert_eq!(a.core_picker(), open);
+        common::through(&mut a, close);
+        settle(&mut a);
+        assert_eq!(a.core_picker(), None, "{close:?} closes it");
+        assert!(
+            matches!(a.phase(), Phase::Shelf),
+            "{close:?} only closes it, the port stays on the shelf: {:?}",
+            a.phase()
+        );
+    }
+    assert!(
+        slot_store::read_selected_cores(d.path()).is_empty(),
+        "a port has no core to write"
+    );
+}
+
+#[test]
 fn the_runtime_and_ports_have_their_own_folders() {
     let root = Path::new("/card");
     assert_eq!(ports::runtime_dir(root), Path::new("/card/BIOS/PORTS"));
