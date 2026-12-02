@@ -206,7 +206,7 @@ mod fetching {
 
     fn uses(out: &[Draw], id: TexId) -> bool {
         out.iter().any(|d| {
-            matches!(d, Draw::Tex { tex, .. } | Draw::Turned { tex, .. } if *tex == id)
+            matches!(d, Draw::Tex { tex, .. } | Draw::Turned { tex, .. } | Draw::Part { tex, .. } if *tex == id)
         })
     }
 
@@ -262,6 +262,9 @@ mod fetching {
             let mid = ((face.h / 2 * face.w + face.w / 2) * 4 + 3) as usize;
             assert!(face.rgba[mid] > 0, "{name}'s middle is drawn");
         }
-        assert!(f.head.rgba.chunks_exact(4).all(|p| p[3] == 255));
+        // The head on its arm: clear beside the arm, solid on the head.
+        assert_eq!(f.head.rgba[3], 0, "the head's corner is clear");
+        let gap = ((274 * f.head.w + 29) * 4 + 3) as usize;
+        assert_eq!(f.head.rgba[gap], 255, "the head's gap is solid");
     }
 }

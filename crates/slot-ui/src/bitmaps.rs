@@ -55,6 +55,7 @@ const FLOPPY_SHUTTER_PNG: &[u8] = include_bytes!("../../../assets/floppy_shutter
 const FLOPPY_OPEN_PNG: &[u8] = include_bytes!("../../../assets/floppy_open.png");
 const FLOPPY_DISK_PNG: &[u8] = include_bytes!("../../../assets/floppy_disk.png");
 const FLOPPY_INTERIOR_PNG: &[u8] = include_bytes!("../../../assets/floppy_interior.png");
+const FLOPPY_HEAD_PNG: &[u8] = include_bytes!("../../../assets/floppy_head.png");
 const PICO8_CHIP_PNG: &[u8] = include_bytes!("../../../assets/pico8_chip.png");
 const GB_BOARD_PNG: &[u8] = include_bytes!("../../../assets/gb_board.png");
 const GB_BOARD_EMPTY_PNG: &[u8] = include_bytes!("../../../assets/gb_board_empty.png");
@@ -239,6 +240,13 @@ pub fn floppy_disk() -> &'static [u8] {
 }
 
 /// The back of a floppy's shell, seen through clear plastic, from `assets/floppy_interior.png`.
+/// A drive's head on its arm, shown writing a floppy, from `assets/floppy_head.png`.
+pub fn floppy_head() -> &'static [u8] {
+    static P: OnceLock<Vec<u8>> = OnceLock::new();
+    let (w, h) = crate::floppy_fetch::HEAD_TEX;
+    load(FLOPPY_HEAD_PNG, w, h, &P)
+}
+
 pub fn floppy_interior() -> &'static [u8] {
     static P: OnceLock<Vec<u8>> = OnceLock::new();
     load(FLOPPY_INTERIOR_PNG, FLOPPY_CART_W, FLOPPY_CART_H, &P)
