@@ -38,24 +38,245 @@ pub fn bash(root: &Path) -> PathBuf {
     runtime_dir(root).join("bin").join("bash")
 }
 
+/// PortMaster's folder in the runtime: what ports call `$controlfolder`.
+pub fn portmaster_dir(root: &Path) -> PathBuf {
+    runtime_dir(root).join("PortMaster")
+}
+
 /// Whether the runtime is on the card, so a port can run.
 pub fn installed(root: &Path) -> bool {
-    bash(root).is_file()
-        && runtime_dir(root)
-            .join("PortMaster")
-            .join("control.txt")
-            .is_file()
+    bash(root).is_file() && portmaster_dir(root).join("control.txt").is_file()
+}
+
+/// The runtime's generation this slot was made with. A runtime of an older
+/// one still runs ports, but lacks what newer slots need of it: the
+/// PortMaster cart gets the runtime again first. Raise it with `GENERATION`
+/// in `cores/ports-runtime/build.sh`.
+pub const RUNTIME_GENERATION: u32 = 2;
+
+/// The generation of the runtime on the card, from the first line of its
+/// `VERSION`: "slot ports runtime 2". The first runtime said none, and is 1.
+pub fn runtime_generation(root: &Path) -> u32 {
+    if !installed(root) {
+        return 0;
+    }
+    let version = std::fs::read_to_string(runtime_dir(root).join("VERSION")).unwrap_or_default();
+    version
+        .lines()
+        .next()
+        .and_then(|l| l.trim().strip_prefix("slot ports runtime "))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(1)
+}
+
+/// Whether `script` can run with the runtime on the card: any port with
+/// any runtime, the PortMaster cart only with one of this slot's generation.
+pub fn ready_for(root: &Path, script: &Path) -> bool {
+    match is_portmaster(script) {
+        true => runtime_generation(root) >= RUNTIME_GENERATION,
+        false => installed(root),
+    }
+}
+
+/// The PortMaster cart: a script on the Ports shelf that opens PortMaster's
+/// own app, to find and install ports with. It can be labelled and deleted
+/// like any port; PortMaster leaves a `PortMaster.sh` in its ports folder
+/// alone.
+pub const PORTMASTER_CART: &[u8] = include_bytes!("../assets/PortMaster.sh");
+/// Its label: PortMaster's own icon on a floppy's label.
+pub const PORTMASTER_LABEL: &[u8] = include_bytes!("../assets/PortMaster.png");
+/// The stem of the PortMaster cart.
+pub const PORTMASTER: &str = "PortMaster";
+const PORTMASTER_FILE: &str = "PortMaster.sh";
+/// Set once the PortMaster cart is first put on the shelf, so a deleted
+/// one stays deleted.
+const PORTMASTER_STOCKED: &str = "Config/ports_portmaster_stocked";
+
+pub fn is_portmaster(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(PORTMASTER_FILE))
+}
+
+/// Run on every boot: puts the PortMaster cart on the Ports shelf once, on
+/// every card, and its label beside it while it has none.
+pub fn stock_shelf(root: &Path) {
+    let cart = ports_dir(root).join(PORTMASTER_FILE);
+    let stocked = root.join(PORTMASTER_STOCKED);
+    if !stocked.exists() {
+        let _ = std::fs::create_dir_all(ports_dir(root));
+        match cart.exists() || slot_store::atomic_write(&cart, PORTMASTER_CART).is_ok() {
+            true => {
+                let _ = std::fs::create_dir_all(root.join("Config"));
+                let _ = std::fs::write(&stocked, b"");
+            }
+            false => eprintln!("slot: ports: could not write {}", cart.display()),
+        }
+    }
+    let label = labels_dir(root).join(format!("{PORTMASTER}.png"));
+    if cart.exists() && !label.exists() {
+        let _ = std::fs::create_dir_all(labels_dir(root));
+        if let Err(e) = slot_store::atomic_write(&label, PORTMASTER_LABEL) {
+            eprintln!("slot: ports: {}: {e}", label.display());
+        }
+    }
+}
+
+/// The shelf as it can be played: the PortMaster cart joins a shelf but
+/// never makes one. Without two other carts it is left off, so a card of
+/// one game still starts straight into it and an empty card stays empty,
+/// and in kid mode, where it is no game. Its file stays on the card.
+pub fn playable(mut carts: Vec<slot_store::Cart>, kid_mode: bool) -> Vec<slot_store::Cart> {
+    let portmaster =
+        |c: &slot_store::Cart| c.platform == slot_store::Platform::Ports && is_portmaster(&c.rom);
+    let others = carts.iter().filter(|c| !portmaster(c)).count();
+    if kid_mode || others < 2 {
+        carts.retain(|c| !portmaster(c));
+    }
+    carts
+}
+
+fn labels_dir(root: &Path) -> PathBuf {
+    root.join("Labels").join(PLATFORM_DIR)
+}
+
+/// What PortMaster tells of the port `script` runs: the folder beside it
+/// whose `port.json` (or older `<name>.port.json`) lists the script among
+/// its items, and that file.
+fn port_info(script: &Path) -> Option<(PathBuf, serde_json::Value)> {
+    let name = script.file_name()?.to_string_lossy().to_lowercase();
+    let dirs = std::fs::read_dir(script.parent()?).ok()?;
+    for dir in dirs
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+    {
+        let Ok(files) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let infos = files.filter_map(Result::ok).map(|e| e.path()).filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().to_lowercase().ends_with("port.json"))
+        });
+        for info in infos {
+            let Some(json) = std::fs::read(&info)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            else {
+                continue;
+            };
+            let lists = json["items"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| i.as_str())
+                    .any(|i| i.to_lowercase() == name)
+            });
+            if lists {
+                return Some((dir, json));
+            }
+        }
+    }
+    None
+}
+
+/// The screenshot PortMaster keeps of the port `script` runs: the one its
+/// `port.json` names, or under the usual names, which older ones keep it by.
+pub fn screenshot(script: &Path) -> Option<PathBuf> {
+    let (dir, json) = port_info(script)?;
+    let named = json["attr"]["image"]["screenshot"]
+        .as_str()
+        .map(|s| dir.join(s));
+    named
+        .into_iter()
+        .chain(["screenshot.png", "screenshot.jpg", "screenshot.jpeg"].map(|s| dir.join(s)))
+        .find(|path| path.is_file())
+}
+
+/// The port's name as PortMaster gives it, for "Alex vs Bus.sh" "Alex vs
+/// Bus: The Race".
+pub fn title(script: &Path) -> Option<String> {
+    let (_, json) = port_info(script)?;
+    json["attr"]["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// What the screen shows as a port starts: its screenshot, or for the
+/// PortMaster cart its label. `None` when there is none, or it is no PNG,
+/// JPEG or WebP slot reads: ports come with all three.
+pub fn boot_picture(script: &Path) -> Option<crate::boot_screen::Picture> {
+    let bytes = match is_portmaster(script) {
+        true => PORTMASTER_LABEL.to_vec(),
+        false => std::fs::read(screenshot(script)?).ok()?,
+    };
+    let png = crate::art::make::as_png(&bytes)?;
+    let (rgba, w, h) = slot_ui::decode_png_bytes(&png)?;
+    Some(crate::boot_screen::Picture {
+        rgba,
+        w,
+        h,
+        pixel_art: false,
+    })
+}
+
+/// PortMaster updates itself by unpacking its release over its folder, and
+/// so over slot's `control.txt` and `mod_slot.txt`. The runtime keeps them
+/// in `PortMaster/slot` too: put back whichever differs. Returns how many.
+pub fn restore_control(root: &Path) -> usize {
+    let dir = portmaster_dir(root);
+    let mut restored = 0;
+    for name in ["control.txt", "mod_slot.txt"] {
+        let Ok(ours) = std::fs::read(dir.join("slot").join(name)) else {
+            continue;
+        };
+        let live = dir.join(name);
+        if std::fs::read(&live).is_ok_and(|l| l == ours) {
+            continue;
+        }
+        match slot_store::atomic_write(&live, &ours) {
+            Ok(()) => restored += 1,
+            Err(e) => eprintln!("slot: ports: {}: {e}", live.display()),
+        }
+    }
+    restored
+}
+
+/// `mapping`, an SDL controller mapping, with A and B and X and Y swapped:
+/// the pad as its labels read rather than as its buttons sit. Games want the
+/// latter; PortMaster's app shows "A" for what it calls a.
+pub fn as_labelled(mapping: &str) -> String {
+    mapping
+        .split(',')
+        .map(|field| {
+            let swapped = match field.split_once(':') {
+                Some(("a", rest)) => Some(("b", rest)),
+                Some(("b", rest)) => Some(("a", rest)),
+                Some(("x", rest)) => Some(("y", rest)),
+                Some(("y", rest)) => Some(("x", rest)),
+                _ => None,
+            };
+            match swapped {
+                Some((key, rest)) => format!("{key}:{rest}"),
+                None => field.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// What a port runs with, besides slot's own environment: what the
 /// runtime's `control.txt` takes from slot.
 pub fn environment(root: &Path, mappings: &[String], pads: &str) -> Vec<(&'static str, String)> {
+    let labelled: Vec<String> = mappings.iter().map(|m| as_labelled(m)).collect();
     let mut env = vec![
         ("SLOT_ROOT", root.display().to_string()),
         // Ports look for PortMaster in $XDG_DATA_HOME/PortMaster.
         ("XDG_DATA_HOME", runtime_dir(root).display().to_string()),
         ("HOME", home_dir(root).display().to_string()),
         ("SDL_GAMECONTROLLERCONFIG", mappings.join("\n")),
+        // For PortMaster's own app: see `as_labelled`.
+        ("SLOT_GUI_GAMECONTROLLERCONFIG", labelled.join("\n")),
     ];
     if !pads.is_empty() {
         env.push(("SDL_JOYSTICK_DEVICE", pads.to_string()));
@@ -161,11 +382,33 @@ pub fn unpack_runtime(root: &Path, zip: &[u8]) -> Result<usize, String> {
     let old = dir.with_extension("old");
     let _ = std::fs::remove_dir_all(&old);
     if dir.exists() {
+        // What PortMaster got since, its settings, the runtimes ports
+        // asked for, its themes, goes on in the new runtime.
+        carry_over(&dir.join("PortMaster"), &part.join("PortMaster"));
         std::fs::rename(&dir, &old).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     std::fs::rename(&part, &dir).map_err(|e| format!("{}: {e}", part.display()))?;
     let _ = std::fs::remove_dir_all(&old);
     Ok(files)
+}
+
+/// Moves what is in `old` and not in `new` into `new`, a folder at a time,
+/// looking inside folders both have: what the new runtime brings wins.
+fn carry_over(old: &Path, new: &Path) {
+    let Ok(entries) = std::fs::read_dir(old) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let to = new.join(entry.file_name());
+        let from = entry.path();
+        if !to.exists() {
+            if let Err(e) = std::fs::rename(&from, &to) {
+                eprintln!("slot: ports: keeping {}: {e}", from.display());
+            }
+        } else if from.is_dir() && to.is_dir() {
+            carry_over(&from, &to);
+        }
+    }
 }
 
 /// Getting the runtime, on a thread of its own: download, then unpack.
@@ -259,6 +502,12 @@ mod runner {
             return false;
         }
         let _ = std::fs::create_dir_all(home_dir(root));
+        if restore_control(root) > 0 {
+            eprintln!("slot: ports: PortMaster had replaced slot's control.txt, put it back");
+        }
+        if is_portmaster(script) {
+            wait_online(root);
+        }
         let keymap = Keymap::of_system();
         let mappings = crate::pico8::controller_mappings(keymap, Path::new(DEV), Path::new(SYS));
         let pads = crate::pico8::joystick_devices(keymap, Path::new(DEV), Path::new(SYS));
@@ -318,6 +567,25 @@ mod runner {
         platform.set_backlight(state.brightness + 1);
         save_state(root, &state);
         true
+    }
+
+    /// How long PortMaster waits for the network slot holds for it: about
+    /// as long as joining a saved network and getting a lease take.
+    const ONLINE_WAIT: Duration = Duration::from_secs(15);
+
+    /// PortMaster looks for the network once, as it starts, and stays
+    /// offline if it is not there yet: wait for it, while the seated cart
+    /// is on screen, unless slot has no network to join.
+    fn wait_online(root: &Path) {
+        let state = slot_store::read_slot_state(root);
+        if state.wifi_off || !crate::update::wifi_conf(root) {
+            return;
+        }
+        let began = Instant::now();
+        match crate::wifi::wait_online(ONLINE_WAIT) {
+            Ok(()) => eprintln!("slot: ports: online after {:?}", began.elapsed()),
+            Err(e) => eprintln!("slot: ports: PortMaster starts offline: {e:?}"),
+        }
     }
 
     /// Where a port's output goes: `Logs/ports.log`, last game only.

@@ -4,12 +4,16 @@
 # and unpacks it at the card's root, where it is:
 #
 #   BIOS/PORTS/bin/bash          bash, which port scripts are (Ubuntu's static build)
-#   BIOS/PORTS/lib/              a 64-bit SDL2 for Mali (cores/sdl2), a stand-in
-#                                for libpulse-simple, and the libraries ports
-#                                expect of an Ubuntu system but BaseOS left out
-#   BIOS/PORTS/PortMaster/       PortMaster, with slot's control.txt and mod_slot.txt
+#   BIOS/PORTS/bin/python3       Python, which PortMaster's own app is (Ubuntu's)
+#   BIOS/PORTS/lib/              a 64-bit SDL2 for Mali (cores/sdl2) with SDL2_ttf,
+#                                SDL2_image and SDL2_mixer, a stand-in for
+#                                libpulse-simple, the libraries ports expect of an
+#                                Ubuntu system but BaseOS left out, and Python's
+#                                own library (lib/python3.10)
+#   BIOS/PORTS/PortMaster/       PortMaster, with slot's control.txt and mod_slot.txt,
+#                                and in slot/ what runs PortMaster's app under slot
 #   BIOS/PORTS/licenses/         the licences of all of the above
-#   BIOS/PORTS/VERSION           what went in
+#   BIOS/PORTS/VERSION           what went in, after the runtime's generation
 #
 # Not in System/: slot's updater clears what its release does not ship.
 #
@@ -27,6 +31,13 @@ cross="${CROSS-aarch64-linux-gnu-}"
 SDL2_VERSION=2.32.10
 SDL2_URL="https://github.com/libsdl-org/SDL/releases/download/release-$SDL2_VERSION/SDL2-$SDL2_VERSION.tar.gz"
 SDL2_SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+# What PortMaster's app (pysdl2) needs besides SDL2, built against it.
+SDL2_TTF_VERSION=2.24.0
+SDL2_TTF_SHA256=0b2bf1e7b6568adbdbc9bb924643f79d9dedafe061fa1ed687d1d9ac4e453bfd
+SDL2_IMAGE_VERSION=2.8.8
+SDL2_IMAGE_SHA256=2213b56fdaff2220d0e38c8e420cbe1a83c87374190cba8c70af2156097ce30a
+SDL2_MIXER_VERSION=2.8.1
+SDL2_MIXER_SHA256=cb760211b056bfe44f4a1e180cc7cb201137e4d1572f2002cc1be728efd22660
 PORTMASTER_VERSION=2026.11.17-0700
 PORTMASTER_URL="https://github.com/PortsMaster/PortMaster-GUI/releases/download/$PORTMASTER_VERSION/PortMaster.zip"
 PORTMASTER_SHA256=d96a921ed3110f3c1b56b1f5b88d34539241723bd2fb003f29edbce5402a4fef
@@ -36,8 +47,29 @@ libogg0=1.3.5-0ubuntu3
 libvorbis0a=1.3.7-1build2
 libvorbisfile3=1.3.7-1build2
 libvorbisenc2=1.3.7-1build2
-libsamplerate0=0.2.2-1build1"
-LIBS="libogg.so.0 libvorbis.so.0 libvorbisfile.so.3 libvorbisenc.so.2 libsamplerate.so.0"
+libsamplerate0=0.2.2-1build1
+libopenal1=1:1.19.1-2build3
+libsndio7.0=1.8.1-1.1
+libbsd0=0.11.5-1
+libmd0=1.0.4-1build1
+libmpg123-0=1.29.3-1ubuntu0.1"
+# PortMaster's LÖVE runtime (love_11.5, which LÖVE ports and PortMaster's
+# own splash run on) brings its own LÖVE but wants OpenAL and mpg123 of the
+# system; OpenAL links sndio, which links libbsd and libmd.
+LIBS="libogg.so.0 libvorbis.so.0 libvorbisfile.so.3 libvorbisenc.so.2 libsamplerate.so.0
+libopenal.so.1 libsndio.so.7 libbsd.so.0 libmd.so.0 libmpg123.so.0"
+# Python for PortMaster's app, also Ubuntu 22.04's: the newest in
+# jammy-updates when built, as it talks to the internet. VERSION says which.
+# Its modules link BaseOS's own OpenSSL, libffi, zlib, expat, bz2, lzma and
+# sqlite3.
+PYTHON=python3.10
+PYTHON_DEBS="python3.10-minimal libpython3.10-minimal libpython3.10-stdlib libmpdec3"
+# What of Python's library PortMaster never uses.
+PYTHON_UNUSED="ensurepip idlelib lib2to3 pydoc_data tkinter turtledemo turtle.py config-3.10-aarch64-linux-gnu"
+# The runtime's generation: slot asks for at least the one it was made
+# with, and gets the runtime again when the card has an older one. Raise it
+# whenever slot needs something a runtime on a card may not have.
+GENERATION=2
 
 # fetch URL SHA256 NAME: a download in $cache, checked.
 fetch() {
@@ -58,23 +90,36 @@ trap 'rm -rf "$work"' EXIT
 stage="$work/BIOS/PORTS"
 mkdir -p "$stage/bin" "$stage/lib" "$stage/licenses"
 
-# SDL2
+# SDL2 and its extensions
 sdl2="$(fetch "$SDL2_URL" "$SDL2_SHA256" "SDL2-$SDL2_VERSION.tar.gz")"
-CROSS="$cross" sh "$root/cores/sdl2/build.sh" "$sdl2" "$work/sdl2"
-cp "$work/sdl2/libSDL2-2.0.so.0" "$stage/lib/"
+libsdl="https://github.com/libsdl-org"
+ttf="$(fetch "$libsdl/SDL_ttf/releases/download/release-$SDL2_TTF_VERSION/SDL2_ttf-$SDL2_TTF_VERSION.tar.gz" \
+	"$SDL2_TTF_SHA256" "SDL2_ttf-$SDL2_TTF_VERSION.tar.gz")"
+image="$(fetch "$libsdl/SDL_image/releases/download/release-$SDL2_IMAGE_VERSION/SDL2_image-$SDL2_IMAGE_VERSION.tar.gz" \
+	"$SDL2_IMAGE_SHA256" "SDL2_image-$SDL2_IMAGE_VERSION.tar.gz")"
+mixer="$(fetch "$libsdl/SDL_mixer/releases/download/release-$SDL2_MIXER_VERSION/SDL2_mixer-$SDL2_MIXER_VERSION.tar.gz" \
+	"$SDL2_MIXER_SHA256" "SDL2_mixer-$SDL2_MIXER_VERSION.tar.gz")"
+CROSS="$cross" sh "$root/cores/sdl2/build.sh" "$sdl2" "$work/sdl2" "$ttf" "$image" "$mixer"
+cp "$work/sdl2"/libSDL2*.so.0 "$stage/lib/"
 tar -xzOf "$sdl2" "SDL2-$SDL2_VERSION/LICENSE.txt" > "$stage/licenses/SDL2.txt"
+tar -xzOf "$ttf" "SDL2_ttf-$SDL2_TTF_VERSION/LICENSE.txt" > "$stage/licenses/SDL2_ttf.txt"
+tar -xzOf "$ttf" "SDL2_ttf-$SDL2_TTF_VERSION/external/freetype/docs/FTL.TXT" > "$stage/licenses/FreeType.txt"
+tar -xzOf "$image" "SDL2_image-$SDL2_IMAGE_VERSION/LICENSE.txt" > "$stage/licenses/SDL2_image.txt"
+tar -xzOf "$mixer" "SDL2_mixer-$SDL2_MIXER_VERSION/LICENSE.txt" > "$stage/licenses/SDL2_mixer.txt"
 
 # libpulse-simple
 "${cross}gcc" -shared -fPIC -O2 -s -Wall -o "$stage/lib/libpulse-simple.so.0" \
 	-Wl,-soname,libpulse-simple.so.0 -Wl,--version-script,"$here/pulse.map" "$here/pulse_simple.c"
 
-# Ubuntu's packages, pinned
+# Ubuntu's packages, pinned but for Python's
 [ -n "$(ls /var/lib/apt/lists/*jammy*arm64* 2>/dev/null)" ] || apt-get update -qq
 mkdir -p "$work/debs" "$work/root"
 (
 	cd "$work/debs"
 	# shellcheck disable=SC2086
 	apt-get download -qq $(echo "$DEBS" | sed 's/^\([^=]*\)=/\1:arm64=/')
+	# shellcheck disable=SC2086
+	apt-get download -qq $(for p in $PYTHON_DEBS; do echo "$p:arm64"; done)
 )
 for deb in "$work"/debs/*.deb; do
 	dpkg-deb -x "$deb" "$work/root"
@@ -85,20 +130,41 @@ cp "$work/root/bin/bash-static" "$stage/bin/bash"
 for lib in $LIBS; do
 	cp -L "$work/root/usr/lib/aarch64-linux-gnu/$lib" "$stage/lib/$lib"
 done
+# Python finds its library under PYTHONHOME, which slot's launcher for
+# PortMaster sets to BIOS/PORTS.
+cp "$work/root/usr/bin/$PYTHON" "$stage/bin/python3"
+cp -a "$work/root/usr/lib/$PYTHON" "$stage/lib/$PYTHON"
+cp -L "$work/root/usr/lib/aarch64-linux-gnu/libmpdec.so.3" "$stage/lib/"
+for unused in $PYTHON_UNUSED; do
+	rm -rf "${stage:?}/lib/$PYTHON/$unused"
+done
+python_debs=""
+for deb in "$work"/debs/*python3.10*.deb "$work"/debs/libmpdec3*.deb; do
+	python_debs="$python_debs
+$(dpkg-deb -f "$deb" Package)=$(dpkg-deb -f "$deb" Version)"
+done
 
 # PortMaster
 portmaster="$(fetch "$PORTMASTER_URL" "$PORTMASTER_SHA256" "PortMaster-$PORTMASTER_VERSION.zip")"
 unzip -q "$portmaster" -d "$stage"
 cp "$here/control.txt" "$here/mod_slot.txt" "$stage/PortMaster/"
+# PortMaster updates itself over its own folder, control.txt and all: slot
+# keeps its own in slot/ and puts them back before every port.
+mkdir -p "$stage/PortMaster/slot"
+cp "$here/control.txt" "$here/mod_slot.txt" "$here/launch_hooks.txt" "$stage/PortMaster/slot/"
 # PortMaster is MIT licensed; the tools it bundles keep their licences in
 # PortMaster/licenses.
 printf '%s\n' "PortMaster $PORTMASTER_VERSION, MIT licensed: https://github.com/PortsMaster/PortMaster-GUI" \
 	"The tools it bundles carry their licences in PortMaster/licenses." > "$stage/licenses/PortMaster.txt"
 
 {
+	echo "slot ports runtime $GENERATION"
 	echo "SDL2 $SDL2_VERSION"
+	echo "SDL2_ttf $SDL2_TTF_VERSION"
+	echo "SDL2_image $SDL2_IMAGE_VERSION"
+	echo "SDL2_mixer $SDL2_MIXER_VERSION"
 	echo "PortMaster $PORTMASTER_VERSION"
-	echo "$DEBS"
+	echo "$DEBS$python_debs"
 } > "$stage/VERSION"
 
 rm -f "$out"

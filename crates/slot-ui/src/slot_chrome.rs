@@ -1,7 +1,9 @@
 use slot_gfx::{Canvas, Draw, TexId, OUT_H};
 use slot_store::Cart;
 
-use crate::cart::{cart_box, cart_shape, label_colour, label_text, seated_box, CartShape, SEATED_W};
+use crate::cart::{
+    cart_box, cart_shape, label_colour, label_text, seated_box, CartShape, SEATED_W,
+};
 use crate::floppy_cart::{FLOPPY_CART_W, FLOPPY_SHUTTER_SLIDE};
 use crate::footer::Printed;
 use crate::icon::icon_box;
@@ -85,44 +87,23 @@ pub fn seated_rect(canvas: Canvas, platform: slot_store::Platform) -> [f32; 4] {
     [canvas.w / 2.0 - sw / 2.0, SEATED_Y + drop(canvas), sw, sh]
 }
 
-/// How far a cart is turned on its way from the shelf (`k` 0) to the slot
-/// (`k` 1), in radians. A floppy goes in as it goes into a drive, shutter
-/// first, so it turns over on the way, and back on its way out: the label
-/// end is what shows above the slot.
-pub fn turn_into_slot(cart: &Cart, k: f32) -> f32 {
-    if cart_shape(cart) != CartShape::Floppy {
-        return 0.0;
-    }
-    let k = k.clamp(0.0, 1.0);
-    std::f32::consts::PI * k * k * (3.0 - 2.0 * k)
-}
-
-/// How open a floppy's shutter is, 0 to 1, at `seat`. It slides open while the
-/// floppy rests on the slot's lip, its shutter end still above it, so the disk
-/// shows before it goes in; and closes there on the way out.
+/// How open a floppy's shutter is, 0 to 1, at `seat`. It slides open while
+/// the floppy goes down into the slot, so the disk shows by the time it is in;
+/// and closes as it comes up again.
 pub fn shutter_open(seat: f32) -> f32 {
     let (from, to) = FLOPPY_SHUTTER;
     ease(((seat - from) / (to - from)).clamp(0.0, 1.0))
 }
 
-/// A floppy goes in as into a drive, at a pace of its own: it flies to the
-/// slot turning over, rests on the lip while the drive pushes its shutter open
-/// (giving a little under the push), and is then drawn in.
-const FLOPPY_CATCH_IN: f32 = 0.40;
-const FLOPPY_CATCH_OUT: f32 = 0.74;
-const FLOPPY_SHUTTER: (f32, f32) = (0.45, 0.69);
-const FLOPPY_GIVE: f32 = 0.025;
+/// A floppy goes in as it stands, label up, in one smooth move, its shutter
+/// sliding open on the way down.
+const FLOPPY_SHUTTER: (f32, f32) = (0.15, 0.6);
 
-fn floppy_travel(seat: f32, catch: f32) -> f32 {
-    if seat < FLOPPY_CATCH_IN {
-        catch * ease(seat / FLOPPY_CATCH_IN)
-    } else if seat < FLOPPY_CATCH_OUT {
-        let u = (seat - FLOPPY_CATCH_IN) / (FLOPPY_CATCH_OUT - FLOPPY_CATCH_IN);
-        catch + FLOPPY_GIVE * ease(u)
-    } else {
-        let caught = catch + FLOPPY_GIVE;
-        caught + (1.0 - caught) * ease((seat - FLOPPY_CATCH_OUT) / (1.0 - FLOPPY_CATCH_OUT))
-    }
+/// Gently off the shelf, then drawn in, as a drive takes a disk: still
+/// moving as it goes out of sight, rather than slowing to a stop once it is
+/// all but in.
+fn floppy_travel(seat: f32) -> f32 {
+    seat * seat * (2.0 - seat)
 }
 
 fn catch_at(lip: f32, foot: f32, seated_foot: f32) -> f32 {
@@ -190,7 +171,7 @@ impl SlotChrome<'_> {
         let (foot0, seated_foot) = (foot_y(canvas, ch), SEATED_Y + drop(canvas) + sh);
         let catch = catch_at(LIP_Y + drop(canvas), foot0, seated_foot);
         let travel = match cart_shape(self.cart) {
-            CartShape::Floppy => floppy_travel(seat, catch),
+            CartShape::Floppy => floppy_travel(seat),
             _ => travel(seat, catch),
         };
         let k = (travel / catch).min(1.0);
@@ -199,25 +180,13 @@ impl SlotChrome<'_> {
         let x = centre + (canvas.w / 2.0 - centre) * k - cw / 2.0;
         let y = foot0 + (seated_foot - foot0) * travel - ch;
         let cart_alpha = if seat >= 1.0 && !held { chrome } else { 1.0 };
-        let turn = turn_into_slot(self.cart, k);
-        let drawn_at = |tex: TexId, dx: f32, dy: f32| match turn {
-            0.0 => Draw::Tex {
-                x: x + dx,
-                y: y + dy,
-                w: cw,
-                h: ch,
-                tex,
-                alpha: cart_alpha,
-            },
-            turn => Draw::Turned {
-                x: x + dx,
-                y: y + dy,
-                w: cw,
-                h: ch,
-                tex,
-                alpha: cart_alpha,
-                turn,
-            },
+        let drawn_at = |tex: TexId, dx: f32, dy: f32| Draw::Tex {
+            x: x + dx,
+            y: y + dy,
+            w: cw,
+            h: ch,
+            tex,
+            alpha: cart_alpha,
         };
         let drawn = |tex: TexId| drawn_at(tex, 0.0, 0.0);
         for tex in self.behind.into_iter().flatten() {
@@ -226,29 +195,29 @@ impl SlotChrome<'_> {
         let shutter = self.open.map_or(0.0, |_| shutter_open(seat));
         if let (Some((open, disk, metal)), true) = (self.open, shutter > 0.0) {
             // The disk shows through the opening, the shutter slid along its
-            // track: to the floppy's left, whichever way up it is drawn.
+            // track, to the floppy's left.
             out.push(drawn(disk));
             out.push(drawn(open));
             let slide = -FLOPPY_SHUTTER_SLIDE * shutter * cw / FLOPPY_CART_W as f32;
-            out.push(drawn_at(metal, slide * turn.cos(), slide * turn.sin()));
+            out.push(drawn_at(metal, slide, 0.0));
         } else {
             out.push(match self.face {
-            Some(tex) => drawn(tex),
-            None => {
-                let c = label_colour(&label_text(self.cart));
-                Draw::Rect {
-                    x,
-                    y,
-                    w: cw,
-                    h: ch,
-                    colour: [
-                        c[0] as f32 / 255.0,
-                        c[1] as f32 / 255.0,
-                        c[2] as f32 / 255.0,
-                        cart_alpha,
-                    ],
+                Some(tex) => drawn(tex),
+                None => {
+                    let c = label_colour(&label_text(self.cart));
+                    Draw::Rect {
+                        x,
+                        y,
+                        w: cw,
+                        h: ch,
+                        colour: [
+                            c[0] as f32 / 255.0,
+                            c[1] as f32 / 255.0,
+                            c[2] as f32 / 255.0,
+                            cart_alpha,
+                        ],
+                    }
                 }
-            }
             });
         }
 

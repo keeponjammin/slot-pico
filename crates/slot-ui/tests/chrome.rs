@@ -2,7 +2,7 @@ use slot_store::{Cart, Platform};
 use slot_ui::{
     cart_box, edge, foot_y, housing, icon_box, opening, recess, seated_box, Canvas, Draw, Shelf,
     SlotChrome, TexId, ALERT_PX, CART_H, CART_W, GB_LABEL_H, GB_LABEL_Y, LABEL_H, LABEL_Y, MOUTH_H,
-    OUT_H, OUT_W, shutter_open,
+    OUT_H, OUT_W,
 };
 
 const CENTRED: f32 = (OUT_W - CART_W) as f32 / 2.0;
@@ -767,25 +767,35 @@ fn a_clear_carts_board_goes_into_the_slot_and_comes_out_with_it() {
 }
 
 #[test]
-fn a_floppy_rests_on_the_lip_while_its_shutter_opens_then_goes_in() {
+fn a_floppy_goes_down_into_the_slot_in_one_move_its_shutter_opening() {
     let f = floppy();
-    let lip = OUT_H as f32 - MOUTH_H;
     let foot = |t: f32| {
         let q = cart_quad(&f, t);
         q.y + q.h
     };
-    // From the shutter's first move to its last, it stays on the lip, only
-    // giving a little under the drive's push.
-    for s in 0..=24 {
-        let t = 0.45 + 0.01 * s as f32;
+    // Never resting, never going back: down all the way.
+    let mut was = foot(0.0);
+    for s in 1..=99 {
+        let t = 0.01 * s as f32;
         let at = foot(t);
         assert!(
-            at >= lip - 0.5 && at <= lip + 10.0,
-            "at seat {t} its foot is at {at}, the lip at {lip}"
+            at > was - 0.01,
+            "at seat {t} its foot went up: {at} after {was}"
+        );
+        was = at;
+    }
+    let lip = OUT_H as f32 - MOUTH_H;
+    assert!(
+        foot(0.9) > lip + 40.0,
+        "it is well into the slot by the end"
+    );
+    // Upright all the way, the label up: no turn.
+    for s in 0..=10 {
+        let out = chrome(&f, 0.1 * s as f32);
+        assert!(
+            !out.iter().any(|d| matches!(d, Draw::Turned { .. })),
+            "turned at seat {}",
+            0.1 * s as f32
         );
     }
-    assert_eq!(shutter_open(0.45), 0.0);
-    assert_eq!(shutter_open(0.69), 1.0);
-    // Then the drive draws it in.
-    assert!(foot(0.9) > lip + 40.0, "it goes in after the shutter is open");
 }

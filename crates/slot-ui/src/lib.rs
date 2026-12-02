@@ -1,5 +1,5 @@
 mod art;
-pub use art::{cover, cover_bytes, decode_png_bytes};
+pub use art::{cover, cover_bytes, cover_rgba, decode_png_bytes};
 mod bitmaps;
 pub use bitmaps::{
     link_port, link_port_light, slot_back, slot_back_light, slot_front, slot_front_light,
@@ -171,7 +171,7 @@ pub use silhouette::{gb_silhouette, silhouette, GbShell};
 pub use slot_chrome::{
     band_y, draw_empty_slot, draw_plugged_slot, draw_slot_back, draw_slot_front, draw_slot_title,
     ease, edge, housing, opening, recess, seated_rect, slot_name_y, SlotChrome, ALERT_PX, LIP_H,
-    MOUTH_H, MOUTH_W, shutter_open, turn_into_slot,
+    MOUTH_H, MOUTH_W, shutter_open,
 };
 pub use sticker::{
     draw_sticker, ds_head_rows, ds_sticker_face, ds_sticker_lines, head_rows, sticker_face,

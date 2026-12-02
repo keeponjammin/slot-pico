@@ -67,6 +67,7 @@ pub fn ensure(root: &Path) {
         let _ = std::fs::create_dir_all(root.join(sub));
     }
     crate::pico8::stock_shelf(root);
+    crate::ports::stock_shelf(root);
     move_label_cache(root);
     crate::romm::install::sweep(root);
     if let Err(e) = slot_store::move_config(root) {

@@ -91,6 +91,11 @@ fn tmp_root() -> TempDir {
     for sub in slot::root::DIRS {
         std::fs::create_dir(d.path().join(sub)).expect("create content dir");
     }
+    // As if the PortMaster cart was stocked once and taken off the shelf:
+    // these cards hold only the carts a test puts on them. tests/ports.rs
+    // has its own cards, with PortMaster.
+    std::fs::write(d.path().join("Config/ports_portmaster_stocked"), b"")
+        .expect("write the PortMaster mark");
     d
 }
 
