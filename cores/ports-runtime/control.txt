@@ -12,7 +12,8 @@
 #   HOME                       where ports keep their settings
 #   SDL_GAMECONTROLLERCONFIG   the built-in pad's map, as slot makes it
 #   SDL_JOYSTICK_DEVICE        the built-in pad's event node
-#   SLOT_ANALOG_STICKS         how many sticks the pad has, 0 unless set
+#   SLOT_ANALOG_STICKS         how many sticks the pad has, when slot knows
+#                              better than device_info.txt
 
 CUR_TTY=/dev/null
 
@@ -39,7 +40,7 @@ SDLDBFILE="$SDL_GAMECONTROLLERCONFIG_FILE"
 SDLDBUSERFILE="$SDL_GAMECONTROLLERCONFIG_FILE"
 
 get_controls() {
-  ANALOGSTICKS="${SLOT_ANALOG_STICKS:-0}"
+  ANALOGSTICKS="${SLOT_ANALOG_STICKS:-${ANALOG_STICKS:-0}}"
   LOWRES="N"
   # slot hands over the map it makes for the built-in pad.
   sdl_controllerconfig="$SDL_GAMECONTROLLERCONFIG"
@@ -55,17 +56,20 @@ if [ "$CFW_GLIBC" = "Unknown" ]; then
   CFW_GLIBC="$(/lib/ld-linux-aarch64.so.1 --version 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.?$' | tr -d '.')"
   export CFW_GLIBC="${CFW_GLIBC:-Unknown}"
 fi
-# device_info.txt counts sticks the pad does not have.
-export ANALOG_STICKS="${SLOT_ANALOG_STICKS:-0}"
-slot_caps=""
-for cap in $DEVICE_CAPABILITIES; do
-  case "$cap" in
-    analog_[0-9]) [ "${cap#analog_}" -le "$ANALOG_STICKS" ] || continue ;;
-  esac
-  slot_caps="$slot_caps $cap"
-done
-export DEVICE_CAPABILITIES="${slot_caps# }"
-unset slot_caps cap
+# device_info.txt counts the sticks itself; slot only says so when it knows
+# better.
+if [ -n "$SLOT_ANALOG_STICKS" ]; then
+  export ANALOG_STICKS="$SLOT_ANALOG_STICKS"
+  slot_caps=""
+  for cap in $DEVICE_CAPABILITIES; do
+    case "$cap" in
+      analog_[0-9]) [ "${cap#analog_}" -le "$ANALOG_STICKS" ] || continue ;;
+    esac
+    slot_caps="$slot_caps $cap"
+  done
+  export DEVICE_CAPABILITIES="${slot_caps# }"
+  unset slot_caps cap
+fi
 
 # Older port scripts source device_info.txt again after this file (Apotris),
 # which undoes the above: it reads back what it cached in $CACHED_ENV on its
