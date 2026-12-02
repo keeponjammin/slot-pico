@@ -153,3 +153,25 @@ bare = Image.composite(bare.point(lambda v: round(v * 0.62)), bare, rim)
 opened = Image.merge("RGBA", (bare, bare, bare, ImageChops.multiply(open_alpha, hole)))
 opened.resize((W, H), Image.LANCZOS).save(f"{OUT}/floppy_open.png")
 print("opening", OPENING, "slide", SLIDE)
+
+# The drive's head, from "kop groen.jpg": Gemini's paint-over of
+# voor-gemini/kop referentie.png, keyed off its green. Kept at twice slot's
+# scale, its frame 52 wide, cropped to the arm and the head; slot shows as
+# much of the arm as where the head is needs.
+KOP_CROP = (840, 0, 1210, 1935)  # in the render: the arm and its head
+KOP_GAP = (1025, 1756)           # in the render: the middle of the head's gap
+KOP_SCALE = 52 / (1190 - 857)    # the frame, 333 across in the render, 52 here
+kop = np.asarray(Image.open(f"{SRC}/kop groen.jpg").convert("RGB"), np.float32)
+kr, kg, kb = kop[..., 0], kop[..., 1], kop[..., 2]
+green = kg - np.maximum(kr, kb)
+ka = np.clip(1 - (green - 30) / 90, 0, 1)
+kop[..., 1] = np.minimum(kg, np.maximum(kr, kb))
+x0, y0, x1, y1 = KOP_CROP
+kop, ka = kop[y0:y1, x0:x1], ka[y0:y1, x0:x1]
+kw, kh = round((x1 - x0) * KOP_SCALE), round((y1 - y0) * KOP_SCALE)
+pm = Image.fromarray((kop * ka[..., None]).clip(0, 255).round().astype(np.uint8)).resize((kw, kh), Image.LANCZOS)
+sa = np.asarray(Image.fromarray((ka * 255).round().astype(np.uint8)).resize((kw, kh), Image.LANCZOS), np.float32)
+col = np.asarray(pm, np.float32) * 255 / np.maximum(sa[..., None], 1)
+head = np.dstack([np.where(sa[..., None] > 0, col, 0).clip(0, 255), sa]).round().astype(np.uint8)
+Image.fromarray(head, "RGBA").save(f"{OUT}/floppy_head.png")
+print("head", (kw, kh), "gap at", (round((KOP_GAP[0] - x0) * KOP_SCALE, 1), round((KOP_GAP[1] - y0) * KOP_SCALE, 1)))

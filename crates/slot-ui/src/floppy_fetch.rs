@@ -23,11 +23,11 @@ const TRACKS: f32 = 80.0;
 /// One turn of the disk. A drive turns five times a second; this reads as
 /// turning without a blur.
 const SPIN_MS: f32 = 1400.0;
-/// The head: its size, and where on it the gap that writes is.
-const HEAD_W: u32 = 22;
-const HEAD_H: u32 = 18;
-const HEAD_GAP: (f32, f32) = (11.0, 9.0);
-const ARM_W: f32 = 5.0;
+/// The head on its arm, `assets/floppy_head.png`: kept at twice the
+/// floppy's scale, and where on it the gap that writes is.
+pub(crate) const HEAD_TEX: (u32, u32) = (58, 302);
+const HEAD_GAP: (f32, f32) = (28.9, 274.2);
+const HEAD_SCALE: f32 = 2.0;
 
 /// The pieces, as they are uploaded.
 pub struct FloppyFetchFaces {
@@ -58,7 +58,11 @@ pub fn floppy_fetch_faces() -> FloppyFetchFaces {
         matte: matte(),
         inner: disk_crop(DISK_CENTRE, TRACK_IN),
         hub: disk_crop(HUB_CENTRE, HUB_R),
-        head: head(),
+        head: CartFace {
+            rgba: bitmaps::floppy_head().to_vec(),
+            w: HEAD_TEX.0,
+            h: HEAD_TEX.1,
+        },
     }
 }
 
@@ -123,25 +127,21 @@ pub fn draw_floppy_fetch(
         alpha: 1.0,
         turn,
     });
-    // The head on its arm, which comes in through the opening at the top.
+    // The head on its arm, which comes in over the top of the floppy: only
+    // as much of the arm as reaches from there to the head.
     let (gx, gy) = (cx, cy - head * k);
-    let top = gy - HEAD_GAP.1 * k;
-    for (dx, w, shade) in [(0.0, ARM_W, 0.62), (0.0, 1.4, 0.82), (ARM_W - 1.2, 1.2, 0.42)] {
-        out.push(Draw::Rect {
-            x: gx - ARM_W * k / 2.0 + dx * k,
-            y: by,
-            w: w * k,
-            h: (top - by).max(0.0),
-            colour: [shade, shade, shade * 1.03, 1.0],
-        });
-    }
-    out.push(Draw::Tex {
-        x: gx - HEAD_GAP.0 * k,
-        y: top,
-        w: HEAD_W as f32 * k,
-        h: HEAD_H as f32 * k,
+    let s = k / HEAD_SCALE;
+    let (w, h) = (HEAD_TEX.0 as f32 * s, HEAD_TEX.1 as f32 * s);
+    let top = gy - HEAD_GAP.1 * s;
+    let cut = ((by - top) / h).clamp(0.0, 1.0);
+    out.push(Draw::Part {
+        x: gx - HEAD_GAP.0 * s,
+        y: top + cut * h,
+        w,
+        h: h * (1.0 - cut),
         tex: tex.head,
         alpha: 1.0,
+        uv: [0.0, cut, 1.0, 1.0 - cut],
     });
 }
 
@@ -218,34 +218,5 @@ fn matte() -> CartFace {
         rgba,
         w: side,
         h: side,
-    }
-}
-
-/// A drive's head: a steel block, lit along its top, with the dark gap
-/// across it that writes.
-fn head() -> CartFace {
-    let mut rgba = vec![0u8; (HEAD_W * HEAD_H * 4) as usize];
-    for y in 0..HEAD_H {
-        for x in 0..HEAD_W {
-            let edge = x == 0 || y == 0 || x == HEAD_W - 1 || y == HEAD_H - 1;
-            let shade = if y == 1 {
-                196.0
-            } else if (8..=10).contains(&y) && (6..HEAD_W - 6).contains(&x) {
-                28.0
-            } else {
-                120.0 - 40.0 * y as f32 / HEAD_H as f32
-            };
-            let shade = if edge { shade * 0.55 } else { shade };
-            let i = ((y * HEAD_W + x) * 4) as usize;
-            rgba[i] = shade as u8;
-            rgba[i + 1] = shade as u8;
-            rgba[i + 2] = (shade * 1.04).min(255.0) as u8;
-            rgba[i + 3] = 255;
-        }
-    }
-    CartFace {
-        rgba,
-        w: HEAD_W,
-        h: HEAD_H,
     }
 }
