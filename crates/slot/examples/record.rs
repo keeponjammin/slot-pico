@@ -1,10 +1,15 @@
+// Off macOS only `main` is left, so the rest goes unused there.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
+
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use slot::ble::{Ble, BleWant, Heard};
 use slot::frontend::Frontend;
-use slot_gfx::{blue_light_gain, dim_gain, Compositor, HeadlessSurface};
+use slot_gfx::{blue_light_gain, dim_gain, Compositor};
+#[cfg(target_os = "macos")]
+use slot_gfx::HeadlessSurface;
 use slot_input::{Btn, InputSource, Millis, RawEvent};
 use slot_power::SimPlatform;
 
@@ -276,6 +281,14 @@ impl InputSource for Scripted {
     }
 }
 
+/// Only macOS has the headless GL this records with.
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("record draws with headless GL, which only macOS has");
+    std::process::exit(1);
+}
+
+#[cfg(target_os = "macos")]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [root, script, out] = args.as_slice() else {
