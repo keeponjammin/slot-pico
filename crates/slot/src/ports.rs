@@ -340,7 +340,13 @@ pub fn restore_control(root: &Path) -> usize {
     let dir = portmaster_dir(root);
     let mut restored = 0;
     for name in ["control.txt", "mod_slot.txt"] {
-        let Ok(ours) = std::fs::read(dir.join("slot").join(name)) else {
+        // What ports do differently under slot comes with slot, so a slot
+        // update changes it without a new runtime.
+        let ours = match name {
+            "mod_slot.txt" if dir.is_dir() => Ok(MOD_SLOT.to_vec()),
+            _ => std::fs::read(dir.join("slot").join(name)),
+        };
+        let Ok(ours) = ours else {
             continue;
         };
         let live = dir.join(name);
@@ -380,6 +386,21 @@ pub fn as_labelled(mapping: &str) -> String {
 
 /// What a port runs with, besides slot's own environment: what the
 /// runtime's `control.txt` takes from slot.
+/// slot's `mod_slot.txt`, which ports source after `control.txt`.
+pub const MOD_SLOT: &[u8] = include_bytes!("../../../cores/ports-runtime/mod_slot.txt");
+
+/// Where a port's `pm_message` puts its message, for slot to show.
+pub fn message_path() -> PathBuf {
+    PathBuf::from("/tmp/slot-port-message")
+}
+
+/// A port's message, as `pm_message` left it: none once it is closed.
+pub fn read_message(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
 pub fn environment(root: &Path, mappings: &[String], pads: &str) -> Vec<(&'static str, String)> {
     let labelled: Vec<String> = mappings.iter().map(|m| as_labelled(m)).collect();
     let mut env = vec![
@@ -390,6 +411,7 @@ pub fn environment(root: &Path, mappings: &[String], pads: &str) -> Vec<(&'stati
         ("SDL_GAMECONTROLLERCONFIG", mappings.join("\n")),
         // For PortMaster's own app: see `as_labelled`.
         ("SLOT_GUI_GAMECONTROLLERCONFIG", labelled.join("\n")),
+        ("SLOT_PORT_MESSAGE", message_path().display().to_string()),
     ];
     if !pads.is_empty() {
         env.push(("SDL_JOYSTICK_DEVICE", pads.to_string()));
@@ -735,6 +757,7 @@ mod runner {
             command.stdout(log);
         }
         eprintln!("slot: ports: {}", script.display());
+        let _ = std::fs::remove_file(message_path());
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -814,6 +837,45 @@ mod runner {
     /// runner of the owner's PICO-8 does: holding MENU asks it to quit,
     /// POWER and the lid stop it with the screen off, and the volume keys
     /// and the brightness and blue light shortcuts work as in slot.
+    /// A port's message on its loading screen: shown when the port gives
+    /// one, taken off again when it closes it.
+    #[derive(Default)]
+    struct Message {
+        shown: Option<String>,
+        /// The screen as it was before the message: the loading screen.
+        under: Option<Still>,
+    }
+
+    impl Message {
+        fn follow(&mut self, path: &Path) {
+            let now = read_message(path);
+            if now == self.shown {
+                return;
+            }
+            match &now {
+                Some(text) => {
+                    if self.under.is_none() {
+                        self.under = Still::take();
+                    }
+                    if let Some(under) = &self.under {
+                        eprintln!("slot: ports: the port says: {text}");
+                        under
+                            .drawn(|rows, stride, w, h| {
+                                crate::boot_screen::message_into(rows, stride, w, h, text)
+                            })
+                            .show();
+                    }
+                }
+                None => {
+                    if let Some(under) = &self.under {
+                        under.show();
+                    }
+                }
+            }
+            self.shown = now;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn watch(
         child: &mut Child,
@@ -851,11 +913,15 @@ mod runner {
         let mut levels = Levels::default();
         let mut unsaved: Option<Millis> = None;
         let mut quitting: Option<Instant> = None;
+        let mut message = Message::default();
         let began = Instant::now();
         let mut buf = [0u8; EVENT_BYTES * 16];
         loop {
             if let Ok(Some(status)) = child.try_wait() {
                 return (status.code().unwrap_or(-1), powered_off);
+            }
+            if !sleep.asleep && quitting.is_none() {
+                message.follow(&message_path());
             }
             if let Some(at) = quitting {
                 if at.elapsed() > QUIT_GRACE {
