@@ -1,0 +1,189 @@
+--- a/src/core/linux/SDL_evdev.c
++++ b/src/core/linux/SDL_evdev.c
+@@ -37,6 +37,12 @@
+ #include <fcntl.h>
+ #include <sys/ioctl.h>
+ #include <linux/input.h>
++#ifndef SDL_USE_LIBUDEV
++#include <dirent.h>
++#include <limits.h>
++#include <errno.h>
++#include <sys/inotify.h>
++#endif
+ 
+ #include "SDL.h"
+ #include "SDL_endian.h"
+@@ -119,6 +125,9 @@
+     SDL_evdevlist_item *first;
+     SDL_evdevlist_item *last;
+     SDL_EVDEV_keyboard_state *kbd;
++#ifndef SDL_USE_LIBUDEV
++    int inotify_fd; /* slot: watches /dev/input, -1 when not */
++#endif
+ } SDL_EVDEV_PrivateData;
+ 
+ #undef _THIS
+@@ -160,6 +169,116 @@
+     }
+ }
+ 
++#ifndef SDL_USE_LIBUDEV
++/* Altered for slot: BaseOS runs no udev, and ports name no devices in
++   $SDL_EVDEV_DEVICES, so without it SDL looks at /dev/input itself, and
++   sorts what it finds as udev would. It looks again whenever something
++   comes or goes there: gptokeyb makes its keyboard (and mouse) once the
++   port has started, often after the game opened SDL. The built-in buttons
++   (on the host bus, or on none) stay out: ports get them through gptokeyb,
++   as the keys their .gptk names, or as a joystick. */
++static SDL_bool SDL_EVDEV_has_device(const char *dev_path)
++{
++    SDL_evdevlist_item *item;
++
++    for (item = _this->first; item; item = item->next) {
++        if (SDL_strcmp(dev_path, item->path) == 0) {
++            return SDL_TRUE;
++        }
++    }
++    return SDL_FALSE;
++}
++
++static void SDL_EVDEV_guess_device(const char *dev_path)
++{
++    unsigned long evbit[NBITS(EV_MAX)] = { 0 };
++    unsigned long keybit[NBITS(KEY_MAX)] = { 0 };
++    unsigned long absbit[NBITS(ABS_MAX)] = { 0 };
++    unsigned long relbit[NBITS(REL_MAX)] = { 0 };
++    struct input_id id;
++    int devclass;
++    int fd = open(dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++
++    if (fd < 0) {
++        return;
++    }
++    if (ioctl(fd, EVIOCGID, &id) < 0 ||
++        ioctl(fd, EVIOCGBIT(0, sizeof(evbit)), evbit) < 0 ||
++        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybit)), keybit) < 0 ||
++        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absbit)), absbit) < 0 ||
++        ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbit)), relbit) < 0) {
++        close(fd);
++        return;
++    }
++    close(fd);
++    if (id.bustype == 0 || id.bustype == BUS_HOST) {
++        return;
++    }
++    devclass = SDL_EVDEV_GuessDeviceClass(evbit, absbit, keybit, relbit);
++    if (!(devclass & (SDL_UDEV_DEVICE_MOUSE | SDL_UDEV_DEVICE_KEYBOARD | SDL_UDEV_DEVICE_TOUCHSCREEN | SDL_UDEV_DEVICE_TOUCHPAD))) {
++        return;
++    }
++    if (devclass & SDL_UDEV_DEVICE_JOYSTICK) {
++        return;
++    }
++    SDL_EVDEV_device_added(dev_path, devclass);
++}
++
++static void SDL_EVDEV_scan(void)
++{
++    char path[PATH_MAX];
++    struct dirent *entry;
++    SDL_evdevlist_item *item, *next;
++    DIR *dir;
++
++    for (item = _this->first; item; item = next) {
++        next = item->next;
++        if (access(item->path, F_OK) != 0) {
++            SDL_EVDEV_device_removed(item->path);
++        }
++    }
++
++    dir = opendir("/dev/input");
++    if (!dir) {
++        return;
++    }
++    while ((entry = readdir(dir)) != NULL) {
++        if (SDL_strncmp(entry->d_name, "event", 5) != 0) {
++            continue;
++        }
++        SDL_snprintf(path, sizeof(path), "/dev/input/%s", entry->d_name);
++        if (!SDL_EVDEV_has_device(path)) {
++            SDL_EVDEV_guess_device(path);
++        }
++    }
++    closedir(dir);
++}
++
++/* Looks again once /dev/input has changed. */
++static void SDL_EVDEV_check_hotplug(void)
++{
++    char buf[1024];
++    SDL_bool changed = SDL_FALSE;
++    ssize_t len;
++
++    if (_this->inotify_fd < 0) {
++        return;
++    }
++    while ((len = read(_this->inotify_fd, buf, sizeof(buf))) > 0) {
++        changed = SDL_TRUE;
++    }
++    if (len < 0 && errno != EAGAIN && errno != EINTR) {
++        /* The queue overflowed or broke: look anyway, and stop watching. */
++        close(_this->inotify_fd);
++        _this->inotify_fd = -1;
++        changed = SDL_TRUE;
++    }
++    if (changed) {
++        SDL_EVDEV_scan();
++    }
++}
++#endif /* !SDL_USE_LIBUDEV */
++
+ int SDL_EVDEV_Init(void)
+ {
+     if (!_this) {
+@@ -167,6 +286,9 @@
+         if (!_this) {
+             return SDL_OutOfMemory();
+         }
++#ifndef SDL_USE_LIBUDEV
++        _this->inotify_fd = -1;
++#endif
+ 
+ #ifdef SDL_USE_LIBUDEV
+         if (SDL_UDEV_Init() < 0) {
+@@ -207,7 +329,15 @@
+                     }
+                 }
+             } else {
+-                /* TODO: Scan the devices manually, like a caveman */
++                /* Altered for slot: scan the devices manually, like a
++                   caveman, and again as they come and go. */
++                _this->inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
++                if (_this->inotify_fd >= 0 &&
++                    inotify_add_watch(_this->inotify_fd, "/dev/input", IN_CREATE | IN_DELETE | IN_ATTRIB | IN_MOVED_TO | IN_MOVED_FROM) < 0) {
++                    close(_this->inotify_fd);
++                    _this->inotify_fd = -1;
++                }
++                SDL_EVDEV_scan();
+             }
+         }
+ #endif /* SDL_USE_LIBUDEV */
+@@ -236,6 +366,10 @@
+ #ifdef SDL_USE_LIBUDEV
+         SDL_UDEV_DelCallback(SDL_EVDEV_udev_callback);
+         SDL_UDEV_Quit();
++#else
++        if (_this->inotify_fd >= 0) {
++            close(_this->inotify_fd);
++        }
+ #endif /* SDL_USE_LIBUDEV */
+ 
+         /* Remove existing devices */
+@@ -320,6 +454,8 @@
+ 
+ #ifdef SDL_USE_LIBUDEV
+     SDL_UDEV_Poll();
++#else
++    SDL_EVDEV_check_hotplug();
+ #endif
+ 
+     SDL_EVDEV_kbd_update(_this->kbd);
