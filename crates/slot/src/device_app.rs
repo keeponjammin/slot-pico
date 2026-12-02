@@ -259,9 +259,15 @@ pub fn run() {
         let swap_took = swap.elapsed();
         // The cart about to be handed over, in the slot with the screen
         // still off: what that program powers off into when it leaves.
+        // The panel shows a frame or two after it is swapped: take it again
+        // on every frame the cart is in with the screen off, so the last one
+        // taken has the cart at rest in the slot. A frame short of it, the
+        // program would power off into a cart that then drops into place.
         match frontend.app().seated_outside() {
-            true if seated.is_none() && frontend.app().seated_dark() => {
-                seated = slot::pico8_menu::Still::take();
+            true if frontend.app().seated_dark() => {
+                if let Some(still) = slot::pico8_menu::Still::take() {
+                    seated = Some(still);
+                }
             }
             true => {}
             false => seated = None,
