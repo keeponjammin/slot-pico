@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [1.16.0.9]
+
+- Ports: games from [PortMaster](https://portmaster.games), such as Doom, Half-Life, OpenTTD and many LÖVE games, now play on slot. They have a Ports shelf of their own and come as 3.5" floppy disks. The first time you play one, slot downloads what ports need to run, under 40 MB, over Wi-Fi.
+- A PortMaster floppy on the Ports shelf opens PortMaster itself, so you can find and install ports on the handheld over Wi-Fi. What you install is on the shelf as soon as you quit PortMaster.
+- Your shortcuts keep working while a port plays: volume, brightness, the blue light filter and dim, and the power button and lid put it to sleep. Hold MENU to stop the port.
+- Ports and your own copy of PICO-8 now power on onto a loading screen with the game's screenshot or label, and power off into the cart in the slot when you leave, as games do.
+- A floppy goes into the slot with its shutter sliding open on the way down. START opens one, as it opens a cart, to show the disk inside.
+- Cart Studio's colour chips show their colours for floppies and PICO-8 carts. They used to all look pale grey.
 - Changing the shader in the menu over your own copy of PICO-8 now shows the new look on the game under the menu straight away, instead of only once you resume.
 - The Screenshot shortcut now works while your own copy of PICO-8 plays. The screenshot goes with the cart's other screenshots, those taken on fake-08 too, without the blue light filter, and "Screenshot Captured" shows at the top of the screen.
 - Cart Studio's label printer prints for PICO-8 carts. It used to say "No other labels". Now it prints your newest screenshot of the cart as a label, and the cart's own label when it wears another one, so you can always go back to it. Neither needs Wi-Fi.
