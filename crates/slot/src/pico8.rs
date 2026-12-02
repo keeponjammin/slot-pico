@@ -1727,7 +1727,7 @@ mod runner {
             );
             return 2;
         };
-        match play(root, run, &launch, Window::Own).played {
+        match play(root, run, &launch, Window::Own, None).played {
             true => 0,
             false => 1,
         }
@@ -1736,14 +1736,24 @@ mod runner {
     /// Plays `launch` on the owner's PICO-8 and returns once the screen is
     /// slot's again. In a lent window, a cart PICO-8 is still quitting is
     /// left to finish on its own: slot ejects the cart meanwhile.
-    pub fn play(root: &Path, run: &Path, launch: &Launch, window: Window) -> Ended {
+    /// Plays `launch` and returns once PICO-8 has gone. `seated` is the
+    /// frame slot showed with the cart in the slot and the screen still off:
+    /// leaving PICO-8 powers off into it. Without one, the frame on screen
+    /// as PICO-8 starts.
+    pub fn play(
+        root: &Path,
+        run: &Path,
+        launch: &Launch,
+        window: Window,
+        seated: Option<Still>,
+    ) -> Ended {
         wait_for_the_last();
         eprintln!("slot: pico8: playing at {}", at());
         let (mut overlay, lent) = match window {
             Window::Own => (None, false),
             Window::Lent(o) => (Some(*o), true),
         };
-        let played = play_in(root, run, launch, &mut overlay, lent);
+        let played = play_in(root, run, launch, &mut overlay, lent, seated);
         Ended { overlay, played }
     }
 
@@ -1753,6 +1763,7 @@ mod runner {
         launch: &Launch,
         overlay: &mut Option<Overlay>,
         lent: bool,
+        seated: Option<Still>,
     ) -> bool {
         let (binary, arch) = match unpack(root) {
             Ok(Some(found)) => found,
@@ -1829,10 +1840,10 @@ mod runner {
             }
             Err(e) => eprintln!("slot: pico8: no wget for Splore: {e}"),
         }
-        // slot handed over with the cart seated in the slot, and that frame is
-        // still on screen. Leaving PICO-8 powers off into it, and slot ejects
-        // the cart from it, so there is no black between them.
-        let seated = Still::take();
+        // The cart seated in the slot, the screen off: leaving PICO-8 powers
+        // off into it, and slot ejects the cart from it, so there is no black
+        // between them, nor the boot screen slot handed over on.
+        let seated = seated.or_else(Still::take);
         // The menu and the HUD draw with slot's own window, open before
         // PICO-8 opens its own, as slot's is when it hands over.
         if overlay.is_none() && shared.is_some() {

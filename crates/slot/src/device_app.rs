@@ -30,6 +30,7 @@ fn hand_to_pico8(
     compositor: Compositor,
     surface: Box<dyn Surface>,
     kept: &mut Option<slot::pico8_menu::Kept>,
+    seated: Option<slot::pico8_menu::Still>,
 ) -> Option<(Compositor, Box<dyn Surface>)> {
     let run = std::env::var_os(slot::loading_mark::RUN_VAR)
         .map(PathBuf::from)
@@ -37,7 +38,13 @@ fn hand_to_pico8(
     let began = Instant::now();
     let overlay = slot::pico8_menu::Overlay::adopt(compositor, surface, kept.take());
     eprintln!("slot: pico8: window lent in {:?}", began.elapsed());
-    let ended = slot::pico8::play(root, &run, launch, slot::pico8::Window::Lent(Box::new(overlay)));
+    let ended = slot::pico8::play(
+        root,
+        &run,
+        launch,
+        slot::pico8::Window::Lent(Box::new(overlay)),
+        seated,
+    );
     let Some(overlay) = ended.overlay else {
         eprintln!("slot: pico8: the window did not come back, stopping");
         return None;
@@ -54,8 +61,13 @@ fn hand_to_pico8(
 /// Hands the device to a port and takes it back. slot keeps its window
 /// meanwhile, and renews its surface after: the port has drawn into the
 /// screen since.
-fn hand_to_port(root: &std::path::Path, script: &std::path::Path, surface: &mut dyn Surface) {
-    slot::ports::play(root, script);
+fn hand_to_port(
+    root: &std::path::Path,
+    script: &std::path::Path,
+    surface: &mut dyn Surface,
+    seated: Option<slot::pico8_menu::Still>,
+) {
+    slot::ports::play(root, script, seated);
     if let Err(e) = surface.renew() {
         eprintln!("slot: ports: could not renew the surface: {e}");
     }
@@ -180,6 +192,7 @@ pub fn run() {
     let (mut repeats, mut shown_at) = (0u32, None::<Instant>);
     let mut stages = Stages::default();
     let mut bottom_blank = false;
+    let mut seated: Option<slot::pico8_menu::Still> = None;
     loop {
         pacer.wait();
         let began = Instant::now();
@@ -192,7 +205,7 @@ pub fn run() {
         frontend.set_outside_quitting(slot::pico8::still_quitting());
         match frontend.take_hand_off() {
             Some(slot::outside::Outside::Pico8(launch)) => {
-                match hand_to_pico8(&root, &launch, compositor, surface, &mut kept) {
+                match hand_to_pico8(&root, &launch, compositor, surface, &mut kept, seated.take()) {
                     Some((c, s)) => (compositor, surface) = (c, s),
                     None => return,
                 }
@@ -200,7 +213,7 @@ pub fn run() {
                 continue;
             }
             Some(slot::outside::Outside::Port(script)) => {
-                hand_to_port(&root, &script, surface.as_mut());
+                hand_to_port(&root, &script, surface.as_mut(), seated.take());
                 frontend.back_from_outside(&mut input);
                 continue;
             }
@@ -244,6 +257,15 @@ pub fn run() {
             return;
         }
         let swap_took = swap.elapsed();
+        // The cart about to be handed over, in the slot with the screen
+        // still off: what that program powers off into when it leaves.
+        match frontend.app().seated_outside() {
+            true if seated.is_none() && frontend.app().seated_dark() => {
+                seated = slot::pico8_menu::Still::take();
+            }
+            true => {}
+            false => seated = None,
+        }
         let bottom_began = Instant::now();
         if let Some(pass) = ds.as_ref() {
             let power = frontend.ds_frame().map(|_| frontend.screen_power());
