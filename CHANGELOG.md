@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [1.16.0.11]
+
+- The drive head that writes a floppy, while slot gets what ports need, looks like a real one now: a steel arm with its copper cable, ending in the head.
+- After that download, the floppy goes into the slot smoothly instead of jumping. And if the download ever brings less than the port needs, slot says so instead of downloading it again and again.
+- A floppy keeps its shutter shut in the slot, so what sticks out is neat metal rather than an open window onto the disk.
+- Leaving a port or your own copy of PICO-8, the screen powers off into the floppy or cart where it rests, without it dropping into place first.
+
 ## [1.16.0.10]
 
 - Ports wear their own art on their floppy's label: the cover or screenshot that came with them from PortMaster. Cart Studio's label printer offers that art too, and your newest screenshot of the port, so you can always go back to it.
