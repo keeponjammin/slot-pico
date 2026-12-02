@@ -76,6 +76,8 @@ const DS_CLICK_GAP_S: f32 = 0.53;
 /// A floppy takes a little longer than a cart: its shutter slides open on
 /// the way in.
 const FLOPPY_INSERT_FLY_S: f32 = 0.6;
+/// The longest first step a cart takes into the slot: one frame.
+const FIRST_STEP_S: f32 = 1.0 / 60.0;
 const FLOPPY_EJECT_FLY_S: f32 = 0.6;
 /// How long a cart wholly in the slot waits before the screen comes on.
 const SHORT_HOLD_S: f32 = 0.06;
@@ -4095,12 +4097,6 @@ impl App {
         self.floppy_shutter = Some(face);
     }
 
-    /// What the floppy `stem` shows as its shutter opens going into the slot.
-    fn floppy_opened(&self, stem: &str) -> Option<(TexId, TexId, TexId)> {
-        let (open, disk) = self.shelf().opened(stem)?;
-        Some((open, disk, self.floppy_shutter?))
-    }
-
     pub fn set_cart_open(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
         self.shelves.get_mut(shelf)?.1.set_open(index, tex)
     }
@@ -7799,6 +7795,12 @@ impl App {
                 ..
             } => {
                 let was = *t;
+                // However long the frame before took, the cart sets off
+                // gently: a stall as it goes in shows as a pause, not a jump.
+                let dt = match was {
+                    0.0 => dt.min(FIRST_STEP_S),
+                    _ => dt,
+                };
                 *t += if *t < SEATED_AT {
                     dt * fly.0
                 } else if *t < INSERT_S {
@@ -9305,7 +9307,9 @@ impl App {
             game: false,
             over: true,
             behind: self.shelf().behind(stem),
-            open: self.floppy_opened(stem),
+            // A floppy goes in with its shutter shut: that end is what
+            // sticks out of the slot, and an open one showed the disk there.
+            open: None,
             slot: self.slot_faces_for(stem),
             canvas: self.canvas(),
         }
@@ -10719,7 +10723,9 @@ impl App {
                         | Phase::Ejecting { .. }
                 ),
             behind: self.shelf().behind(stem),
-            open: self.floppy_opened(stem),
+            // A floppy goes in with its shutter shut: that end is what
+            // sticks out of the slot, and an open one showed the disk there.
+            open: None,
             slot: self.slot_faces_for(stem),
             canvas: self.canvas(),
         }
@@ -11387,6 +11393,20 @@ impl App {
                 picker.press(Press::Back, now);
             }
         }
+        // What came in may still not be enough for the port it was got for,
+        // as a release with an older runtime than this slot asks for: say so,
+        // rather than get it again and again.
+        let enough = match (&self.root, &self.ports_fetch_for) {
+            (Some(root), Some(stem)) => self
+                .shelf()
+                .find(stem)
+                .is_none_or(|(cart, _)| crate::ports::ready_for(root, &cart.rom)),
+            _ => true,
+        };
+        let done = match done {
+            Ok(_) if !enough => Err("the release's runtime is older than this slot needs".into()),
+            done => done,
+        };
         match done {
             Ok(_) if open => {
                 self.ports_fetch_view = slot_ui::FloppyFetchView {

@@ -516,6 +516,20 @@ pub fn unpack_runtime_counted(
     Ok(files)
 }
 
+/// Waits until what is written under `dir` is on the card.
+fn write_out(dir: &Path) {
+    let Ok(d) = std::fs::File::open(dir) else {
+        return;
+    };
+    #[cfg(target_os = "linux")]
+    // SAFETY: syncfs only reads the descriptor, which `d` keeps open.
+    unsafe {
+        libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(&d));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = d.sync_all();
+}
+
 /// Moves what is in `old` and not in `new` into `new`, a folder at a time,
 /// looking inside folders both have: what the new runtime brings wins.
 fn carry_over(old: &Path, new: &Path) {
@@ -548,7 +562,13 @@ struct Progress {
     size: AtomicU64,
     unpacked: AtomicU64,
     entries: AtomicU64,
+    /// Set once what was unpacked is on the card, not only in memory.
+    written_out: std::sync::atomic::AtomicBool,
 }
+
+/// How much of the checking pass the unpacking is: the rest is waiting for
+/// it to be on the card.
+const UNPACK_SHARE: f32 = 0.85;
 
 /// What a download of unknown size counts as half: the runtime is about this.
 const SIZE_GUESS: f32 = 36.0 * 1024.0 * 1024.0;
@@ -576,9 +596,12 @@ impl Fetch {
             false => 1.0 - (-got / SIZE_GUESS * std::f32::consts::LN_2).exp(),
         };
         let entries = p.entries.load(Ordering::Relaxed);
-        let verified = match entries {
-            0 => 0.0,
-            n => (p.unpacked.load(Ordering::Relaxed) as f32 / n as f32).min(1.0),
+        let verified = match (entries, p.written_out.load(Ordering::Relaxed)) {
+            (0, _) => 0.0,
+            (_, true) => 1.0,
+            (n, false) => {
+                UNPACK_SHARE * (p.unpacked.load(Ordering::Relaxed) as f32 / n as f32).min(1.0)
+            }
         };
         match entries {
             0 => (written, 0.0),
@@ -623,6 +646,11 @@ fn fetch_runtime(root: &Path, progress: &Progress) -> Result<usize, String> {
                     progress.unpacked.store(done as u64, Ordering::Relaxed);
                 })?;
                 eprintln!("slot: ports: runtime unpacked, {files} files");
+                // The card takes a while to write it all: wait for that
+                // here, not where slot next saves something and would stall
+                // as the floppy goes in.
+                write_out(&runtime_dir(root));
+                progress.written_out.store(true, Ordering::Relaxed);
                 return Ok(files);
             }
             Err(e) => why = format!("{url}: {e:?}"),
