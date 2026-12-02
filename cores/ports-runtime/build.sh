@@ -6,10 +6,11 @@
 #   BIOS/PORTS/bin/bash          bash, which port scripts are (Ubuntu's static build)
 #   BIOS/PORTS/bin/python3       Python, which PortMaster's own app is (Ubuntu's)
 #   BIOS/PORTS/lib/              a 64-bit SDL2 for Mali (cores/sdl2) with SDL2_ttf,
-#                                SDL2_image and SDL2_mixer, a stand-in for
-#                                libpulse-simple, the libraries ports expect of an
-#                                Ubuntu system but BaseOS left out, and Python's
-#                                own library (lib/python3.10)
+#                                SDL2_image and SDL2_mixer, stand-ins for libpulse
+#                                and libpulse-simple, a libcurl on BaseOS's OpenSSL,
+#                                the libraries ports expect of an Ubuntu system but
+#                                BaseOS left out, and Python's own library
+#                                (lib/python3.10)
 #   BIOS/PORTS/PortMaster/       PortMaster, with slot's control.txt and mod_slot.txt,
 #                                and in slot/ what runs PortMaster's app under slot
 #   BIOS/PORTS/licenses/         the licences of all of the above
@@ -56,14 +57,42 @@ libmpg123-0=1.29.3-1ubuntu0.1
 libjpeg-turbo8=2.1.2-0ubuntu1
 libsndfile1=1.0.31-2ubuntu0.3
 libflac8=1.3.3-2ubuntu0.2
-libopus0=1.3.1-0.1build2"
+libopus0=1.3.1-0.1build2
+libsdl2-net-2.0-0=2.0.1+dfsg1-7
+libsdl2-gfx-1.0-0=1.0.4+dfsg-4
+libgomp1=12.3.0-1ubuntu1~22.04.3
+gcc-12-base=12.3.0-1ubuntu1~22.04.3
+libevdev2=1.12.1+dfsg-1
+libfontconfig1=2.13.1-4.2ubuntu5
+libuuid1=2.37.2-4ubuntu3.6
+libmodplug1=1:0.8.9.0-3
+libopusfile0=0.9+20170913-1.1build1"
 # PortMaster's LÖVE runtime (love_11.5, which LÖVE ports and PortMaster's
 # own splash run on) brings its own LÖVE but wants OpenAL and mpg123 of the
 # system; OpenAL links sndio, which links libbsd and libmd. Ports that bring
 # SDL 1.2's image and mixer want JPEG and sndfile (FLAC, Opus) of the system.
+# The rest is what a sample of 122 popular ready-to-run ports (2026-12)
+# wanted most of the system and did not bring: SDL2_net (Crispy Doom,
+# LZWolf, Xmoto), SDL2_gfx (Freeciv), OpenMP (GZDoom), libevdev
+# (oga_controls, which some ports use for their buttons), fontconfig and
+# its uuid (OpenTTD, Half-Life's menu; without a config it finds no fonts,
+# and they fall back to their own), modplug (ports that bring their own
+# LÖVE) and opusfile (Xash3D, Counter-Strike). gcc-12-base only for
+# libgomp1's licence.
 LIBS="libogg.so.0 libvorbis.so.0 libvorbisfile.so.3 libvorbisenc.so.2 libsamplerate.so.0
 libopenal.so.1 libsndio.so.7 libbsd.so.0 libmd.so.0 libmpg123.so.0
-libjpeg.so.8 libsndfile.so.1 libFLAC.so.8 libopus.so.0"
+libjpeg.so.8 libsndfile.so.1 libFLAC.so.8 libopus.so.0
+libSDL2_net-2.0.so.0 libSDL2_gfx-1.0.so.0 libgomp.so.1 libevdev.so.2
+libfontconfig.so.1 libuuid.so.1 libmodplug.so.1 libopusfile.so.0"
+# libcurl, which Doom 3 (dhewm3), Jazz2, Commander Genius, Freeciv, Xmoto
+# and Simple Sokoban link. Ubuntu's would bring 22 more libraries (Kerberos,
+# LDAP, GnuTLS: 11 MB); this one is built with only BaseOS's own OpenSSL and
+# zlib, with Ubuntu's symbol versions (CURL_OPENSSL_4), and trusts BaseOS's
+# certificates. Its headers come from Ubuntu's libssl-dev and zlib1g-dev,
+# the newest in jammy-updates, only to build against.
+CURL_VERSION=8.23.0
+CURL_SHA256=e3de77cfa6367083c776a26647fc9f633b538c06c3baa73d931a252ac8f72b49
+CURL_BUILD_DEBS="libssl-dev libssl3 zlib1g-dev zlib1g"
 # Python for PortMaster's app, also Ubuntu 22.04's: the newest in
 # jammy-updates when built, as it talks to the internet. VERSION says which.
 # Its modules link BaseOS's own OpenSSL, libffi, zlib, expat, bz2, lzma and
@@ -116,6 +145,14 @@ tar -xzOf "$mixer" "SDL2_mixer-$SDL2_MIXER_VERSION/LICENSE.txt" > "$stage/licens
 # libpulse-simple
 "${cross}gcc" -shared -fPIC -O2 -s -Wall -o "$stage/lib/libpulse-simple.so.0" \
 	-Wl,-soname,libpulse-simple.so.0 -Wl,--version-script,"$here/pulse.map" "$here/pulse_simple.c"
+# libpulse and libGLESv1_CM.so, which empty.c says why
+printf 'PULSE_0 { local: *; };\n' > "$work/pulse0.map"
+"${cross}gcc" -shared -fPIC -O2 -s -Wall -o "$stage/lib/libpulse.so.0" \
+	-Wl,-soname,libpulse.so.0 -Wl,--version-script,"$work/pulse0.map" "$here/empty.c"
+mkdir -p "$work/gles"
+"${cross}gcc" -shared -fPIC -s -o "$work/gles/libGLESv1_CM.so.1" -Wl,-soname,libGLESv1_CM.so.1 "$here/empty.c"
+"${cross}gcc" -shared -fPIC -s -o "$stage/lib/libGLESv1_CM.so" -Wl,-soname,libGLESv1_CM.so \
+	"$here/empty.c" -Wl,--no-as-needed "$work/gles/libGLESv1_CM.so.1"
 
 # Ubuntu's packages, pinned but for Python's
 [ -n "$(ls /var/lib/apt/lists/*jammy*arm64* 2>/dev/null)" ] || apt-get update -qq
@@ -129,13 +166,54 @@ mkdir -p "$work/debs" "$work/root"
 )
 for deb in "$work"/debs/*.deb; do
 	dpkg-deb -x "$deb" "$work/root"
+done
+# after all of them: some packages' docs are a link to another's
+for deb in "$work"/debs/*.deb; do
 	pkg="$(dpkg-deb -f "$deb" Package)"
 	cp "$work/root/usr/share/doc/$pkg/copyright" "$stage/licenses/$pkg.txt"
 done
 cp "$work/root/bin/bash-static" "$stage/bin/bash"
 for lib in $LIBS; do
-	cp -L "$work/root/usr/lib/aarch64-linux-gnu/$lib" "$stage/lib/$lib"
+	# opusfile is in /usr/lib
+	src="$work/root/usr/lib/aarch64-linux-gnu/$lib"
+	[ -e "$src" ] || src="$work/root/usr/lib/$lib"
+	cp -L "$src" "$stage/lib/$lib"
 done
+
+# libcurl
+curl_src="$(fetch "https://curl.se/download/curl-$CURL_VERSION.tar.gz" "$CURL_SHA256" "curl-$CURL_VERSION.tar.gz")"
+mkdir -p "$work/curl-debs" "$work/sysroot"
+(
+	cd "$work/curl-debs"
+	# shellcheck disable=SC2086
+	apt-get download -qq $(for p in $CURL_BUILD_DEBS; do echo "$p:arm64"; done)
+)
+for deb in "$work"/curl-debs/*.deb; do
+	dpkg-deb -x "$deb" "$work/sysroot"
+done
+sysroot_lib="$work/sysroot/usr/lib/aarch64-linux-gnu"
+tar -xzf "$curl_src" -C "$work"
+cmake -S "$work/curl-$CURL_VERSION" -B "$work/curl" \
+	-DCMAKE_BUILD_TYPE=Release \
+	-DCMAKE_SYSTEM_NAME=Linux \
+	-DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+	-DCMAKE_C_COMPILER="${cross}gcc" \
+	-DCMAKE_C_FLAGS="-I$work/sysroot/usr/include/aarch64-linux-gnu" \
+	-DCMAKE_SHARED_LINKER_FLAGS="-Wl,-rpath-link,$sysroot_lib" \
+	-DBUILD_SHARED_LIBS=ON -DBUILD_STATIC_LIBS=OFF -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
+	-DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF -DCURL_USE_PKGCONFIG=OFF \
+	-DCURL_USE_OPENSSL=ON -DCURL_LIBCURL_VERSIONED_SYMBOLS=ON \
+	-DOPENSSL_INCLUDE_DIR="$work/sysroot/usr/include" \
+	-DOPENSSL_SSL_LIBRARY="$sysroot_lib/libssl.so" -DOPENSSL_CRYPTO_LIBRARY="$sysroot_lib/libcrypto.so" \
+	-DZLIB_INCLUDE_DIR="$work/sysroot/usr/include" -DZLIB_LIBRARY="$work/sysroot/lib/aarch64-linux-gnu/libz.so.1" \
+	-DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=OFF \
+	-DCURL_USE_LIBSSH2=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON \
+	-DCURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt -DCURL_CA_PATH=/etc/ssl/certs \
+	> "$work/curl-cmake.log" || { cat "$work/curl-cmake.log" >&2; exit 1; }
+cmake --build "$work/curl" -j"$(nproc)" > "$work/curl-build.log" 2>&1 || { tail -40 "$work/curl-build.log" >&2; exit 1; }
+cp -L "$work/curl/lib/libcurl.so.4" "$stage/lib/libcurl.so.4"
+"${cross}strip" "$stage/lib/libcurl.so.4"
+cp "$work/curl-$CURL_VERSION/COPYING" "$stage/licenses/curl.txt"
 # Python finds its library under PYTHONHOME, which slot's launcher for
 # PortMaster sets to BIOS/PORTS.
 cp "$work/root/usr/bin/$PYTHON" "$stage/bin/python3"
@@ -169,6 +247,7 @@ printf '%s\n' "PortMaster $PORTMASTER_VERSION, MIT licensed: https://github.com/
 	echo "SDL2_ttf $SDL2_TTF_VERSION"
 	echo "SDL2_image $SDL2_IMAGE_VERSION"
 	echo "SDL2_mixer $SDL2_MIXER_VERSION"
+	echo "curl $CURL_VERSION"
 	echo "PortMaster $PORTMASTER_VERSION"
 	echo "$DEBS$python_debs"
 } > "$stage/VERSION"
