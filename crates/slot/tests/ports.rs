@@ -127,6 +127,7 @@ fn a_port_without_the_runtime_or_wifi_says_so_and_stays_on_the_shelf() {
         a.update(1.0 / 60.0);
     }
     assert_eq!(a.toast(), Some(Toast::PortsNeedWifi));
+    assert_eq!(a.core_picker(), None, "with nothing to get it over, the floppy stays shut");
     assert!(
         matches!(a.phase(), Phase::Shelf),
         "the cart stays on the shelf: {:?}",

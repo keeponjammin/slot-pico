@@ -791,6 +791,25 @@ pub(crate) fn fetch(
     read_counted(&mut body, DOWNLOAD_LIMIT, report)
 }
 
+/// `fetch`, saying also how big the whole is, when the server says.
+pub(crate) fn fetch_sized(
+    url: &str,
+    timeout: Duration,
+    report: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, UpdateFail> {
+    let response = agent(timeout)
+        .get(url)
+        .call()
+        .map_err(|e| request_fail(&e))?;
+    let size = response.body().content_length();
+    let mut body = response
+        .into_body()
+        .into_with_config()
+        .limit(DOWNLOAD_LIMIT)
+        .reader();
+    read_counted(&mut body, DOWNLOAD_LIMIT, &mut |got| report(got, size))
+}
+
 fn open_range(url: &str, from: u64, to: u64) -> Result<impl Read, UpdateFail> {
     let response = agent(RANGE_TIMEOUT)
         .get(url)

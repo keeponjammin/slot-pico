@@ -178,3 +178,90 @@ fn a_clear_floppy_opens_on_a_clear_bottom_half() {
     // The disk lies in it as it is.
     assert_eq!(px(&clear, 150, 60), px(&solid, 150, 60));
 }
+
+mod fetching {
+    use slot_ui::{
+        draw_floppy_fetch, floppy_fetch_faces, floppy_head_radius, Draw, FloppyFetchTex,
+        FloppyFetchView, TexId,
+    };
+
+    fn view(written: f32, verified: f32) -> FloppyFetchView {
+        FloppyFetchView { written, verified }
+    }
+
+    fn tex() -> FloppyFetchTex {
+        FloppyFetchTex {
+            matte: TexId::from_raw(1),
+            inner: TexId::from_raw(2),
+            hub: TexId::from_raw(3),
+            head: TexId::from_raw(4),
+        }
+    }
+
+    fn draws(v: FloppyFetchView, now: u64) -> Vec<Draw> {
+        let mut out = Vec::new();
+        draw_floppy_fetch((10.0, 20.0, 270.0, 282.6), tex(), v, now, &mut out);
+        out
+    }
+
+    fn uses(out: &[Draw], id: TexId) -> bool {
+        out.iter().any(|d| {
+            matches!(d, Draw::Tex { tex, .. } | Draw::Turned { tex, .. } if *tex == id)
+        })
+    }
+
+    #[test]
+    fn the_head_steps_in_a_track_at_a_time_and_glides_back_out() {
+        let start = floppy_head_radius(view(0.0, 0.0));
+        let end = floppy_head_radius(view(0.999, 0.0));
+        assert!(start > end + 50.0, "in from the rim: {start} to {end}");
+        let mut last = start;
+        for i in 0..=1000 {
+            let r = floppy_head_radius(view(i as f32 / 1000.0, 0.0));
+            assert!(r <= last, "it never steps back out while writing");
+            last = r;
+        }
+        // 80 tracks: a small step does not move it, a track's worth does.
+        assert_eq!(floppy_head_radius(view(0.001, 0.0)), start);
+        assert!(floppy_head_radius(view(1.0 / 80.0, 0.0)) < start);
+        // Unpacking: back out to the rim.
+        assert!((floppy_head_radius(view(1.0, 0.01)) - end).abs() < 1.0);
+        assert!((floppy_head_radius(view(1.0, 1.0)) - start).abs() < 0.01);
+    }
+
+    #[test]
+    fn what_is_not_written_yet_is_dull_and_nothing_is_once_it_all_is() {
+        assert!(uses(&draws(view(0.3, 0.0), 0), TexId::from_raw(1)));
+        assert!(!uses(&draws(view(1.0, 0.5), 0), TexId::from_raw(1)));
+        for v in [view(0.0, 0.0), view(1.0, 0.5)] {
+            let out = draws(v, 0);
+            assert!(uses(&out, TexId::from_raw(2)) && uses(&out, TexId::from_raw(3)) && uses(&out, TexId::from_raw(4)));
+        }
+    }
+
+    #[test]
+    fn the_hub_turns() {
+        let turn = |now| {
+            draws(view(0.5, 0.0), now)
+                .iter()
+                .find_map(|d| match d {
+                    Draw::Turned { turn, .. } => Some(*turn),
+                    _ => None,
+                })
+                .expect("the hub")
+        };
+        assert_ne!(turn(0), turn(300));
+    }
+
+    #[test]
+    fn the_pieces_are_round_and_clear_outside() {
+        let f = floppy_fetch_faces();
+        for (name, face) in [("matte", &f.matte), ("inner", &f.inner), ("hub", &f.hub)] {
+            assert_eq!(face.w, face.h, "{name} is square");
+            assert_eq!(face.rgba[3], 0, "{name}'s corner is clear");
+            let mid = ((face.h / 2 * face.w + face.w / 2) * 4 + 3) as usize;
+            assert!(face.rgba[mid] > 0, "{name}'s middle is drawn");
+        }
+        assert!(f.head.rgba.chunks_exact(4).all(|p| p[3] == 255));
+    }
+}
