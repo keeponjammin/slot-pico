@@ -1,9 +1,10 @@
 #!/bin/sh
 # Builds the SDL2 ports run with on BaseOS: aarch64, with a video driver
 # for Mali's fbdev EGL (src/video/mali, registered by mali.patch) and evdev
-# input without udev, which BaseOS does not run. Ports name their keyboard
-# and pads in $SDL_EVDEV_DEVICES ("2:/dev/input/event3") and
-# $SDL_JOYSTICK_DEVICE. gamepad-without-sticks.patch lets SDL take the
+# input without udev, which BaseOS does not run. slot names the pads in
+# $SDL_JOYSTICK_DEVICE. evdev-without-udev.patch has SDL find keyboards and
+# mice in /dev/input itself, as they come: gptokeyb makes its keyboard
+# after the port has started. gamepad-without-sticks.patch lets SDL take the
 # built-in pad, which has no sticks, for a joystick.
 #
 # usage: build.sh SDL2-2.32.10.tar.gz OUTDIR [EXTENSION.tar.gz ...]

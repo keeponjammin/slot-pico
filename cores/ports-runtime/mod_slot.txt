@@ -14,23 +14,11 @@ pm_message() {
   echo "$1" > "$CUR_TTY"
 }
 
-# Ports call this right before the game starts, with gptokeyb running.
-# BaseOS runs no udev, so SDL finds no keyboard by itself: name gptokeyb's
-# keyboard to it once that is there, as class 2 (a keyboard).
+# Ports call this right before the game starts. Many older ones never do,
+# and start gptokeyb in the background, so it cannot be what finds
+# gptokeyb's keyboard: the runtime's SDL looks for it itself, as it comes
+# (cores/sdl2/evdev-without-udev.patch).
 pm_platform_helper() {
   pm_message_close 2>/dev/null
-  [ -n "$SDL_EVDEV_DEVICES" ] && return 0
-  local i=0 d
-  while [ "$i" -lt 30 ]; do
-    for d in /sys/class/input/event*; do
-      case "$(cat "$d/device/name" 2>/dev/null)" in
-        "Fake Keyboard"|"Fake Keyboard Mouse")
-          export SDL_EVDEV_DEVICES="2:/dev/input/${d##*/}"
-          return 0 ;;
-      esac
-    done
-    i=$((i + 1))
-    sleep 0.1
-  done
   return 0
 }
