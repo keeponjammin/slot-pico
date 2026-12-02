@@ -14,6 +14,7 @@ mod box_screen;
 mod cart;
 mod pico8_cart;
 mod floppy_cart;
+mod floppy_fetch;
 mod checkbox;
 mod clock;
 mod draw;
@@ -87,6 +88,10 @@ pub use pico8_cart::{
     pico8_silhouette, pixel_text_w, print_strip, strip_lines, PICO8_CART_H, PICO8_CART_W, PICO8_CHIP_H,
     PICO8_CHIP_W, PICO8_LABEL_H, PICO8_LABEL_W, PICO8_LABEL_X, PICO8_LABEL_Y, PICO8_SEATED_H,
     PICO8_STRIP,
+};
+pub use floppy_fetch::{
+    draw_floppy_fetch, floppy_fetch_faces, floppy_head_radius, FloppyFetchFaces, FloppyFetchTex,
+    FloppyFetchView,
 };
 pub use floppy_cart::{
     floppy_shutter_face, FLOPPY_SHUTTER_SLIDE,

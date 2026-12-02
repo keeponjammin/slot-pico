@@ -823,6 +823,15 @@ impl Frontend {
         let shutter = slot_ui::floppy_shutter_face();
         let id = compositor.create_texture(shutter.w, shutter.h, &shutter.rgba);
         self.session.app_mut().set_floppy_shutter(id);
+        let fetch = slot_ui::floppy_fetch_faces();
+        let mut up = |f: &slot_ui::CartFace| compositor.create_texture(f.w, f.h, &f.rgba);
+        let tex = slot_ui::FloppyFetchTex {
+            matte: up(&fetch.matte),
+            inner: up(&fetch.inner),
+            hub: up(&fetch.hub),
+            head: up(&fetch.head),
+        };
+        self.session.app_mut().set_floppy_fetch(tex);
         let slot = {
             let mut upload =
                 |bytes: &[u8]| compositor.create_texture(slot_ui::SLOT_W, slot_ui::SLOT_H, bytes);

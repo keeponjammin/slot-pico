@@ -12,6 +12,7 @@
 //! tints whatever is on the panel.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use slot_store::{BLUE_LIGHT_MAX, VOLUME_MAX};
 
@@ -338,6 +339,15 @@ pub fn runtime_urls(version: &str) -> [String; 2] {
 /// `BIOS/PORTS`: a card pulled halfway never holds half a runtime. Returns
 /// how many files it wrote.
 pub fn unpack_runtime(root: &Path, zip: &[u8]) -> Result<usize, String> {
+    unpack_runtime_counted(root, zip, &mut |_, _| {})
+}
+
+/// `unpack_runtime`, saying after each entry how many of how many are done.
+pub fn unpack_runtime_counted(
+    root: &Path,
+    zip: &[u8],
+    report: &mut dyn FnMut(usize, usize),
+) -> Result<usize, String> {
     use std::io::Write as _;
 
     let mut archive =
@@ -347,7 +357,9 @@ pub fn unpack_runtime(root: &Path, zip: &[u8]) -> Result<usize, String> {
     let _ = std::fs::remove_dir_all(&part);
     let prefix = Path::new("BIOS").join(PLATFORM_DIR);
     let mut files = 0;
-    for i in 0..archive.len() {
+    let entries = archive.len();
+    for i in 0..entries {
+        report(i, entries);
         let mut entry = archive.by_index(i).map_err(|e| format!("entry {i}: {e}"))?;
         let Some(name) = entry.enclosed_name() else {
             return Err(format!("{}: not a plain path", entry.name()));
@@ -414,16 +426,52 @@ fn carry_over(old: &Path, new: &Path) {
 /// Getting the runtime, on a thread of its own: download, then unpack.
 pub struct Fetch {
     job: Option<std::thread::JoinHandle<Result<usize, String>>>,
+    progress: std::sync::Arc<Progress>,
 }
+
+/// How far a `Fetch` is, as its thread says it.
+#[derive(Default)]
+struct Progress {
+    got: AtomicU64,
+    size: AtomicU64,
+    unpacked: AtomicU64,
+    entries: AtomicU64,
+}
+
+/// What a download of unknown size counts as half: the runtime is about this.
+const SIZE_GUESS: f32 = 36.0 * 1024.0 * 1024.0;
 
 impl Fetch {
     pub fn start(root: PathBuf) -> Fetch {
+        let progress = std::sync::Arc::new(Progress::default());
+        let shared = progress.clone();
         let job = std::thread::Builder::new()
             .name("slot-ports-runtime".into())
-            .spawn(move || fetch_runtime(&root))
+            .spawn(move || fetch_runtime(&root, &shared))
             .map_err(|e| eprintln!("slot: ports: {e}"))
             .ok();
-        Fetch { job }
+        Fetch { job, progress }
+    }
+
+    /// How much of the download is in, 0 to 1, and then how much of it is
+    /// unpacked.
+    pub fn progress(&self) -> (f32, f32) {
+        let p = &self.progress;
+        let got = p.got.load(Ordering::Relaxed) as f32;
+        let size = p.size.load(Ordering::Relaxed) as f32;
+        let written = match size > 0.0 {
+            true => (got / size).min(1.0),
+            false => 1.0 - (-got / SIZE_GUESS * std::f32::consts::LN_2).exp(),
+        };
+        let entries = p.entries.load(Ordering::Relaxed);
+        let verified = match entries {
+            0 => 0.0,
+            n => (p.unpacked.load(Ordering::Relaxed) as f32 / n as f32).min(1.0),
+        };
+        match entries {
+            0 => (written, 0.0),
+            _ => (1.0, verified.max(f32::EPSILON)),
+        }
     }
 
     /// How it went, once it has: the files unpacked, or why not.
@@ -440,7 +488,7 @@ impl Fetch {
     }
 }
 
-fn fetch_runtime(root: &Path) -> Result<usize, String> {
+fn fetch_runtime(root: &Path, progress: &Progress) -> Result<usize, String> {
     use crate::update;
 
     // The release is on HTTPS, which a clock years out cannot check.
@@ -452,9 +500,16 @@ fn fetch_runtime(root: &Path) -> Result<usize, String> {
     let mut why = String::new();
     for url in runtime_urls(version) {
         eprintln!("slot: ports: getting the runtime from {url}");
-        match update::fetch(&url, update::DOWNLOAD_TIMEOUT, &mut |_| {}) {
+        let mut report = |got: u64, size: Option<u64>| {
+            progress.got.store(got, Ordering::Relaxed);
+            progress.size.store(size.unwrap_or(0), Ordering::Relaxed);
+        };
+        match update::fetch_sized(&url, update::DOWNLOAD_TIMEOUT, &mut report) {
             Ok(zip) => {
-                let files = unpack_runtime(root, &zip)?;
+                let files = unpack_runtime_counted(root, &zip, &mut |done, of| {
+                    progress.entries.store(of as u64, Ordering::Relaxed);
+                    progress.unpacked.store(done as u64, Ordering::Relaxed);
+                })?;
                 eprintln!("slot: ports: runtime unpacked, {files} files");
                 return Ok(files);
             }

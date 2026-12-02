@@ -725,6 +725,14 @@ pub struct App {
     boot_next: u64,
     /// A floppy's metal shutter alone, which slides open as it goes in.
     floppy_shutter: Option<TexId>,
+    /// What an open floppy shows while the ports runtime comes in.
+    floppy_fetch: Option<slot_ui::FloppyFetchTex>,
+    /// How far the ports runtime is in, for that scene.
+    ports_fetch_view: slot_ui::FloppyFetchView,
+    /// The port whose floppy opened to get the runtime: once it is in, the
+    /// floppy closes and goes into the slot.
+    ports_fetch_for: Option<String>,
+    play_when_closed: Option<String>,
     /// The program slot handed the device to has given it back but is still
     /// quitting, holding the sound device: the cart waits in the slot.
     outside_quitting: bool,
@@ -1302,6 +1310,10 @@ impl App {
             boot_face: None,
             boot_next: 0,
             floppy_shutter: None,
+            floppy_fetch: None,
+            ports_fetch_view: slot_ui::FloppyFetchView::default(),
+            ports_fetch_for: None,
+            play_when_closed: None,
             outside_quitting: false,
             repairing: false,
             repair_prompt: false,
@@ -4073,6 +4085,10 @@ impl App {
         for (_, shelf) in &mut self.shelves {
             shelf.set_floppy_backing(face);
         }
+    }
+
+    pub fn set_floppy_fetch(&mut self, faces: slot_ui::FloppyFetchTex) {
+        self.floppy_fetch = Some(faces);
     }
 
     pub fn set_floppy_shutter(&mut self, face: TexId) {
@@ -7738,6 +7754,12 @@ impl App {
         }
         if self.core_picker.is_some_and(|p| p.finished(now)) {
             self.core_picker = None;
+            // The runtime came in while the floppy was open: in it goes.
+            if let Some(stem) = self.play_when_closed.take() {
+                if self.on_shelf() && self.selected_stem() == Some(stem.as_str()) {
+                    self.insert(!self.state.resume_insert);
+                }
+            }
         }
         if !self.on_shelf() {
             self.shelf_mut().release_hold();
@@ -10997,6 +11019,10 @@ impl App {
             }
         }
 
+        if let (true, Some(tex)) = (self.shows_ports_fetch(picker), self.floppy_fetch) {
+            let at = (board.x, board.y, board.w, board.h);
+            slot_ui::draw_floppy_fetch(at, tex, self.ports_fetch_view, now, out);
+        }
         self.draw_lid_shadow(shape, shelf, progress, out);
 
         if ready {
@@ -11281,12 +11307,14 @@ impl App {
     }
 
     /// A port was played without the runtime ports need on the card: get it
-    /// from the release, over Wi-Fi, and say how that goes. The cart stays on
-    /// the shelf; once ports are ready, A plays it.
+    /// from the release, over Wi-Fi. Its floppy opens meanwhile, and shows a
+    /// drive writing it; once the runtime is in, it closes and goes in. B
+    /// closes it sooner, and the runtime keeps coming: A opens it again.
     fn get_ports_runtime(&mut self) {
         let now = self.now();
         if self.ports_fetch.is_some() {
             self.hud.toast(Toast::PortsFetching, now);
+            self.open_ports_fetch();
             return;
         }
         let Some(root) = self.root.clone() else {
@@ -11299,7 +11327,35 @@ impl App {
         }
         eprintln!("slot: ports: getting the runtime");
         self.ports_fetch = Some(crate::ports::Fetch::start(root));
+        self.ports_fetch_view = slot_ui::FloppyFetchView::default();
         self.hud.toast(Toast::PortsFetching, now);
+        self.open_ports_fetch();
+    }
+
+    /// Opens the selected floppy on the drive writing the runtime.
+    fn open_ports_fetch(&mut self) {
+        if self.core_picker.is_some() || !self.on_shelf() {
+            return;
+        }
+        let Some(stem) = self.selected_stem().map(str::to_string) else {
+            return;
+        };
+        let now = self.now();
+        let mut picker = CorePicker::bare(now);
+        if self.core_faces_ready() {
+            picker.start(now);
+        }
+        self.core_picker = Some(picker);
+        self.shelf_mut().release_hold();
+        self.play_held = None;
+        self.ports_fetch_for = Some(stem);
+    }
+
+    /// Whether the open floppy `picker` shows is the one getting the runtime.
+    fn shows_ports_fetch(&self, picker: &CorePicker) -> bool {
+        !picker.has_chips()
+            && self.ports_fetch_for.is_some()
+            && self.ports_fetch_for.as_deref() == self.selected_stem()
     }
 
     /// Keeps saying ports are being got ready while they are, and says how
@@ -11309,6 +11365,8 @@ impl App {
         let Some(fetch) = &mut self.ports_fetch else {
             return;
         };
+        let (written, verified) = fetch.progress();
+        self.ports_fetch_view = slot_ui::FloppyFetchView { written, verified };
         let Some(done) = fetch.finished() else {
             if !self.hud.toast_visible(now) {
                 self.hud.toast(Toast::PortsFetching, now);
@@ -11316,10 +11374,31 @@ impl App {
             return;
         };
         self.ports_fetch = None;
+        // The floppy that opened for it, if it is still open: it closes now.
+        let open = self
+            .core_picker
+            .filter(|p| !p.closing() && self.shows_ports_fetch(p))
+            .is_some();
+        if open {
+            if let Some(picker) = &mut self.core_picker {
+                picker.press(Press::Back, now);
+            }
+        }
         match done {
-            Ok(_) => self.hud.toast(Toast::PortsReady, now),
+            Ok(_) if open => {
+                self.ports_fetch_view = slot_ui::FloppyFetchView {
+                    written: 1.0,
+                    verified: 1.0,
+                };
+                self.play_when_closed = self.ports_fetch_for.take();
+            }
+            Ok(_) => {
+                self.ports_fetch_for = None;
+                self.hud.toast(Toast::PortsReady, now);
+            }
             Err(e) => {
                 eprintln!("slot: ports: could not get the runtime: {e}");
+                self.ports_fetch_for = None;
                 self.hud.toast(Toast::PortsFetchFailed, now);
             }
         }
