@@ -73,12 +73,8 @@ const DS_INSERT_FLY_S: f32 = 1.8;
 const DS_PART_S: f32 = 0.3;
 const DS_EJECT_FLY_S: f32 = 1.8;
 const DS_CLICK_GAP_S: f32 = 0.53;
-/// A floppy takes a little longer than a cart: its shutter slides open on
-/// the way in.
-const FLOPPY_INSERT_FLY_S: f32 = 0.6;
 /// The longest first step a cart takes into the slot: one frame.
 const FIRST_STEP_S: f32 = 1.0 / 60.0;
-const FLOPPY_EJECT_FLY_S: f32 = 0.6;
 /// How long a cart wholly in the slot waits before the screen comes on.
 const SHORT_HOLD_S: f32 = 0.06;
 
@@ -8518,10 +8514,7 @@ impl App {
         if self.two_panels && self.ds_seated() {
             return (SEATED_AT / DS_INSERT_FLY_S, EJECT_S / DS_EJECT_FLY_S);
         }
-        match self.seated_cart().map(|c| c.platform) {
-            Some(Platform::Ports) => (SEATED_AT / FLOPPY_INSERT_FLY_S, EJECT_S / FLOPPY_EJECT_FLY_S),
-            _ => (1.0, 1.0),
-        }
+        (1.0, 1.0)
     }
 
     fn cart_clicks(&self) -> (Sfx, Sfx, f32) {
