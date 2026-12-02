@@ -99,7 +99,8 @@ pub fn is_portmaster(path: &Path) -> bool {
 }
 
 /// Run on every boot: puts the PortMaster cart on the Ports shelf once, on
-/// every card, and its label beside it while it has none.
+/// every card, and its label beside it while it has none, and labels ports
+/// that have none.
 pub fn stock_shelf(root: &Path) {
     let cart = ports_dir(root).join(PORTMASTER_FILE);
     let stocked = root.join(PORTMASTER_STOCKED);
@@ -120,6 +121,7 @@ pub fn stock_shelf(root: &Path) {
             eprintln!("slot: ports: {}: {e}", label.display());
         }
     }
+    write_labels(root);
 }
 
 /// The shelf as it can be played: the PortMaster cart joins a shelf but
@@ -140,12 +142,16 @@ fn labels_dir(root: &Path) -> PathBuf {
     root.join("Labels").join(PLATFORM_DIR)
 }
 
-/// What PortMaster tells of the port `script` runs: the folder beside it
-/// whose `port.json` (or older `<name>.port.json`) lists the script among
-/// its items, and that file.
-fn port_info(script: &Path) -> Option<(PathBuf, serde_json::Value)> {
-    let name = script.file_name()?.to_string_lossy().to_lowercase();
-    let dirs = std::fs::read_dir(script.parent()?).ok()?;
+/// A port's folder, and the `port.json` PortMaster left in it.
+type PortInfo = (PathBuf, serde_json::Value);
+
+/// What PortMaster tells of the ports in `games`: each folder there with
+/// its `port.json` (or older `<name>.port.json`).
+fn port_infos(games: &Path) -> Vec<PortInfo> {
+    let Ok(dirs) = std::fs::read_dir(games) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
     for dir in dirs
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -159,30 +165,45 @@ fn port_info(script: &Path) -> Option<(PathBuf, serde_json::Value)> {
                 .is_some_and(|n| n.to_string_lossy().to_lowercase().ends_with("port.json"))
         });
         for info in infos {
-            let Some(json) = std::fs::read(&info)
+            if let Some(json) = std::fs::read(&info)
                 .ok()
                 .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-            else {
-                continue;
-            };
-            let lists = json["items"].as_array().is_some_and(|items| {
-                items
-                    .iter()
-                    .filter_map(|i| i.as_str())
-                    .any(|i| i.to_lowercase() == name)
-            });
-            if lists {
-                return Some((dir, json));
+            {
+                found.push((dir.clone(), json));
             }
         }
     }
-    None
+    found
+}
+
+/// Of `infos`, the one whose `port.json` lists `script` among its items.
+fn info_for<'a>(infos: &'a [PortInfo], script: &Path) -> Option<&'a PortInfo> {
+    let name = script.file_name()?.to_string_lossy().to_lowercase();
+    infos.iter().find(|(_, json)| {
+        json["items"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .filter_map(|i| i.as_str())
+                .any(|i| i.to_lowercase() == name)
+        })
+    })
+}
+
+/// What PortMaster tells of the port `script` runs: the folder beside it
+/// whose `port.json` lists the script, and that file.
+fn port_info(script: &Path) -> Option<PortInfo> {
+    let infos = port_infos(script.parent()?);
+    info_for(&infos, script).cloned()
 }
 
 /// The screenshot PortMaster keeps of the port `script` runs: the one its
 /// `port.json` names, or under the usual names, which older ones keep it by.
 pub fn screenshot(script: &Path) -> Option<PathBuf> {
     let (dir, json) = port_info(script)?;
+    screenshot_in(&dir, &json)
+}
+
+fn screenshot_in(dir: &Path, json: &serde_json::Value) -> Option<PathBuf> {
     let named = json["attr"]["image"]["screenshot"]
         .as_str()
         .map(|s| dir.join(s));
@@ -190,6 +211,97 @@ pub fn screenshot(script: &Path) -> Option<PathBuf> {
         .into_iter()
         .chain(["screenshot.png", "screenshot.jpg", "screenshot.jpeg"].map(|s| dir.join(s)))
         .find(|path| path.is_file())
+}
+
+/// The cover about half of all ports come with besides their screenshot:
+/// box art or a title screen, the game's name in its own lettering. Newer
+/// `port.json`s list it under `covers`.
+fn cover_in(dir: &Path, json: &serde_json::Value) -> Option<PathBuf> {
+    let named = json["attr"]["image"]["covers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.as_str())
+        .map(|c| dir.join(c));
+    named
+        .chain(["cover.png", "cover.jpg", "cover.jpeg"].map(|s| dir.join(s)))
+        .find(|path| path.is_file())
+}
+
+/// The art a port's floppy wears on its label: its cover, which reads as
+/// the game's own, or else its screenshot.
+pub fn art(script: &Path) -> Option<PathBuf> {
+    let (dir, json) = port_info(script)?;
+    art_in(&dir, &json)
+}
+
+fn art_in(dir: &Path, json: &serde_json::Value) -> Option<PathBuf> {
+    cover_in(dir, json).or_else(|| screenshot_in(dir, json))
+}
+
+/// The size a port's label is written at: twice a floppy's, as PortMaster's.
+pub const LABEL_W: u32 = slot_ui::FLOPPY_LABEL_W * 2;
+pub const LABEL_H: u32 = slot_ui::FLOPPY_LABEL_H * 2;
+
+/// The picture at `path` (PNG, JPEG or WebP) as a floppy's label: cropped
+/// to the label's shape, as a PNG.
+pub fn label_of(path: &Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    let png = crate::art::make::as_png(&bytes)?;
+    let rgba = slot_ui::cover_bytes(&png, LABEL_W, LABEL_H)?;
+    let rgb: Vec<u8> = rgba
+        .chunks_exact(4)
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    crate::art::make::encoded(LABEL_W, LABEL_H, png::ColorType::Rgb, &rgb)
+}
+
+/// The label the port `script` comes with, as `write_labels` puts it on
+/// the shelf: its art on a floppy's label, or for the PortMaster cart its
+/// own.
+pub fn label_png(script: &Path) -> Option<Vec<u8>> {
+    match is_portmaster(script) {
+        true => Some(PORTMASTER_LABEL.to_vec()),
+        false => label_of(&art(script)?),
+    }
+}
+
+/// Run on every boot and once PortMaster quits: writes a label for every
+/// port in `Games/PORTS` that has none in `Labels/PORTS`, from the art
+/// PortMaster put in its folder. A port without art keeps its handwritten
+/// label.
+pub fn write_labels(root: &Path) {
+    let games = ports_dir(root);
+    let Ok(entries) = std::fs::read_dir(&games) else {
+        return;
+    };
+    let labels = labels_dir(root);
+    let have = slot_store::listing(&labels);
+    let mut infos = None;
+    for script in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+        if slot_store::is_hidden(&script) || is_portmaster(&script) || !script.is_file() {
+            continue;
+        }
+        let Some(stem) = slot_store::Platform::Ports.stem_of(&script) else {
+            continue;
+        };
+        let name = format!("{stem}.png");
+        if have.contains_key(&name.to_lowercase()) {
+            continue;
+        }
+        let infos = infos.get_or_insert_with(|| port_infos(&games));
+        let Some((dir, json)) = info_for(infos, &script) else {
+            continue;
+        };
+        let Some(png) = art_in(dir, json).and_then(|art| label_of(&art)) else {
+            continue;
+        };
+        let out = labels.join(name);
+        let _ = std::fs::create_dir_all(&labels);
+        if let Err(e) = slot_store::atomic_write(&out, &png) {
+            eprintln!("slot: ports: {}: {e}", out.display());
+        }
+    }
 }
 
 /// The port's name as PortMaster gives it, for "Alex vs Bus.sh" "Alex vs

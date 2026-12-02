@@ -629,32 +629,49 @@ pub fn studio_save(root: &Path, cart: &Cart, ground: Option<[u8; 3]>, look: Opti
 }
 
 /// The printer's labels for a cart slot's art index does not know, from the
-/// card alone: the label the cart carries itself, unless the cart wears it
-/// already, and the owner's newest screenshot of it.
+/// card alone: the label the cart comes with (a PICO-8 cart's own, a port's
+/// art), unless the cart wears it already, and the owner's newest
+/// screenshot of it. A port the owner has no screenshot of offers the one
+/// PortMaster has, when that is not its label already.
 pub fn studio_art_on_card(root: &Path, cart: &Cart) -> StudioArt {
     let mut art = StudioArt {
         stem: cart.stem.clone(),
         ..StudioArt::default()
     };
     let worn = std::fs::read(make::label_path(root, cart)).ok();
-    if let Some(png) = crate::pico8::label_png(&cart.rom) {
-        if worn.as_deref() != Some(&png[..]) {
-            let out = root.join(make::STUDIO_CACHE).join("real.png");
-            let written = out
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| make::write_replacing(&out, &png));
-            match written {
-                Ok(()) => art.real = Some(out),
-                Err(e) => eprintln!("slot: studio: {}: {e}", out.display()),
+    let own = match cart.platform {
+        Platform::Ports => crate::ports::label_png(&cart.rom),
+        _ => crate::pico8::label_png(&cart.rom),
+    };
+    let offer = |png: &[u8], name: &str| {
+        if worn.as_deref() == Some(png) {
+            return None;
+        }
+        let out = root.join(make::STUDIO_CACHE).join(name);
+        let written = out
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| make::write_replacing(&out, png));
+        match written {
+            Ok(()) => Some(out),
+            Err(e) => {
+                eprintln!("slot: studio: {}: {e}", out.display());
+                None
             }
         }
-    }
+    };
+    art.real = own.as_deref().and_then(|png| offer(png, "real.png"));
     art.shot = slot_store::ShotDir::new(root, cart.platform, &cart.stem)
         .list()
         .ok()
         .and_then(|shots| shots.into_iter().next())
         .map(|newest| newest.path);
+    if art.shot.is_none() && cart.platform == Platform::Ports {
+        art.shot = crate::ports::screenshot(&cart.rom)
+            .and_then(|shot| crate::ports::label_of(&shot))
+            .filter(|png| own.as_deref() != Some(&png[..]))
+            .and_then(|png| offer(&png, "shot.png"));
+    }
     art
 }
 

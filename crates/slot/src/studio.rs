@@ -24,16 +24,17 @@ pub enum LabelKind {
     Real,
     Logo,
     Hand,
-    /// The owner's newest screenshot of the cart, for carts slot's art
-    /// index does not know: PICO-8's.
+    /// A screenshot of the cart, for carts slot's art index does not know:
+    /// the owner's newest of a PICO-8 cart or a port, or else the one
+    /// PortMaster has of a port.
     Shot,
 }
 
 /// Whether the printer's labels for `cart` come from the card itself rather
 /// than slot's art index, which knows Game Boy and GBA ROMs only: a PICO-8
-/// cart's own label, and the owner's screenshots of it.
+/// cart's own label or a port's art, and screenshots of it.
 pub fn prints_from_card(cart: &Cart) -> bool {
-    cart.platform == Platform::Pico8
+    matches!(cart.platform, Platform::Pico8 | Platform::Ports)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

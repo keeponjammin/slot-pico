@@ -5442,6 +5442,9 @@ impl App {
         if crate::pico8::is_splore(&cart.rom) {
             crate::pico8::write_labels(&root);
         }
+        if crate::ports::is_portmaster(&cart.rom) {
+            crate::ports::write_labels(&root);
+        }
         if crate::pico8::is_splore(&cart.rom) || crate::ports::is_portmaster(&cart.rom) {
             if let Ok(carts) = scan(&root) {
                 self.adopt_rescan(carts);
