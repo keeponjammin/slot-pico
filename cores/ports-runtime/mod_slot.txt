@@ -9,9 +9,18 @@ CUR_TTY=/dev/null
 GODOT2_OPTS="-r ${DISPLAY_WIDTH}x${DISPLAY_HEIGHT} -f"
 GODOT_OPTS="--resolution ${DISPLAY_WIDTH}x${DISPLAY_HEIGHT} -f"
 
-# No dialog while a port runs: slot owns the screen around it.
+# A port's message, as "Game files not found": slot shows it on the
+# port's loading screen, in place of its dots, until it is closed or the
+# game starts. slot names the file in SLOT_PORT_MESSAGE.
 pm_message() {
-  echo "$1" > "$CUR_TTY"
+  echo "$1"
+  [ -n "$SLOT_PORT_MESSAGE" ] && printf '%s\n' "$1" > "$SLOT_PORT_MESSAGE"
+  return 0
+}
+
+pm_message_close() {
+  [ -n "$SLOT_PORT_MESSAGE" ] && : > "$SLOT_PORT_MESSAGE"
+  return 0
 }
 
 # Ports call this right before the game starts. Many older ones never do,

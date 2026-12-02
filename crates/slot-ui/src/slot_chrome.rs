@@ -1,9 +1,7 @@
 use slot_gfx::{Canvas, Draw, TexId, OUT_H};
 use slot_store::Cart;
 
-use crate::cart::{
-    cart_box, cart_shape, label_colour, label_text, seated_box, CartShape, SEATED_W,
-};
+use crate::cart::{cart_box, label_colour, label_text, seated_box, SEATED_W};
 use crate::floppy_cart::{FLOPPY_CART_W, FLOPPY_SHUTTER_SLIDE};
 use crate::footer::Printed;
 use crate::icon::icon_box;
@@ -99,13 +97,6 @@ pub fn shutter_open(seat: f32) -> f32 {
 /// sliding open on the way down.
 const FLOPPY_SHUTTER: (f32, f32) = (0.15, 0.6);
 
-/// Gently off the shelf, then drawn in, as a drive takes a disk: still
-/// moving as it goes out of sight, rather than slowing to a stop once it is
-/// all but in.
-fn floppy_travel(seat: f32) -> f32 {
-    seat * seat * (2.0 - seat)
-}
-
 fn catch_at(lip: f32, foot: f32, seated_foot: f32) -> f32 {
     (lip - foot) / (seated_foot - foot)
 }
@@ -170,10 +161,8 @@ impl SlotChrome<'_> {
         let (sw, sh) = (sw as f32, sh as f32);
         let (foot0, seated_foot) = (foot_y(canvas, ch), SEATED_Y + drop(canvas) + sh);
         let catch = catch_at(LIP_Y + drop(canvas), foot0, seated_foot);
-        let travel = match cart_shape(self.cart) {
-            CartShape::Floppy => floppy_travel(seat),
-            _ => travel(seat, catch),
-        };
+        // A floppy goes in as any cart does: onto the lip, then in.
+        let travel = travel(seat, catch);
         let k = (travel / catch).min(1.0);
         let (cw, ch) = (w0 + (sw - w0) * k, h0 + (sh - h0) * k);
         let centre = self.rest + w0 / 2.0;

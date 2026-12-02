@@ -340,7 +340,13 @@ pub fn restore_control(root: &Path) -> usize {
     let dir = portmaster_dir(root);
     let mut restored = 0;
     for name in ["control.txt", "mod_slot.txt"] {
-        let Ok(ours) = std::fs::read(dir.join("slot").join(name)) else {
+        // What ports do differently under slot comes with slot, so a slot
+        // update changes it without a new runtime.
+        let ours = match name {
+            "mod_slot.txt" if dir.is_dir() => Ok(MOD_SLOT.to_vec()),
+            _ => std::fs::read(dir.join("slot").join(name)),
+        };
+        let Ok(ours) = ours else {
             continue;
         };
         let live = dir.join(name);
@@ -380,6 +386,64 @@ pub fn as_labelled(mapping: &str) -> String {
 
 /// What a port runs with, besides slot's own environment: what the
 /// runtime's `control.txt` takes from slot.
+/// slot's `mod_slot.txt`, which ports source after `control.txt`.
+pub const MOD_SLOT: &[u8] = include_bytes!("../../../cores/ports-runtime/mod_slot.txt");
+
+/// Where a port's `pm_message` puts its message, for slot to show.
+pub fn message_path() -> PathBuf {
+    PathBuf::from("/tmp/slot-port-message")
+}
+
+/// A port's message, as `pm_message` left it: none once it is closed.
+pub fn read_message(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// What a port that stopped before it showed anything last said, from its
+/// output: the last line with words in it, without colour codes or the
+/// "script.sh: line 31: 9630" bash puts before a crash.
+pub fn last_words(log: &str) -> Option<String> {
+    let line = log
+        .lines()
+        .rev()
+        .map(|l| strip_colours(l).trim().to_string())
+        .find(|l| l.chars().any(char::is_alphabetic))?;
+    let line = match line.split_once(": line ") {
+        Some((_, rest)) => match rest.split_once(": ") {
+            Some((n, rest)) if n.chars().all(|c| c.is_ascii_digit()) => rest.trim().to_string(),
+            _ => line.clone(),
+        },
+        None => line,
+    };
+    let line = match line.split_once(' ') {
+        Some((pid, rest)) if !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()) => {
+            rest.trim().to_string()
+        }
+        _ => line,
+    };
+    Some(line)
+}
+
+fn strip_colours(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // ESC [ ... letter
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn environment(root: &Path, mappings: &[String], pads: &str) -> Vec<(&'static str, String)> {
     let labelled: Vec<String> = mappings.iter().map(|m| as_labelled(m)).collect();
     let mut env = vec![
@@ -390,6 +454,7 @@ pub fn environment(root: &Path, mappings: &[String], pads: &str) -> Vec<(&'stati
         ("SDL_GAMECONTROLLERCONFIG", mappings.join("\n")),
         // For PortMaster's own app: see `as_labelled`.
         ("SLOT_GUI_GAMECONTROLLERCONFIG", labelled.join("\n")),
+        ("SLOT_PORT_MESSAGE", message_path().display().to_string()),
     ];
     if !pads.is_empty() {
         env.push(("SDL_JOYSTICK_DEVICE", pads.to_string()));
@@ -735,6 +800,10 @@ mod runner {
             command.stdout(log);
         }
         eprintln!("slot: ports: {}", script.display());
+        let _ = std::fs::remove_file(message_path());
+        // The loading screen, to tell later whether the port ever drew.
+        let loading = Still::take();
+        let mut message = Message::default();
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -755,6 +824,7 @@ mod runner {
             &screen,
             &sound,
             seated.as_ref(),
+            &mut message,
         );
         // gptokeyb and whatever else the script left running go with it.
         signal(pgid, libc::SIGCONT);
@@ -762,6 +832,22 @@ mod runner {
         std::thread::sleep(Duration::from_millis(100));
         signal(pgid, libc::SIGKILL);
         eprintln!("slot: ports: exited {status}");
+        // It stopped before it showed anything, and said nothing about why:
+        // show what it last printed, as a crash or a missing library.
+        let drew = match (&loading, Still::take()) {
+            (Some(loading), Some(now)) => !loading.same(&now),
+            _ => true,
+        };
+        if !powered_off && !drew && message.shown.is_none() {
+            let logs = crate::root::logs_dir(root).join("ports.log");
+            let words = std::fs::read_to_string(logs)
+                .ok()
+                .and_then(|log| last_words(&log))
+                .unwrap_or_else(|| "It stopped before it started.".into());
+            eprintln!("slot: ports: it stopped saying: {words}");
+            message.say(Some(words));
+            std::thread::sleep(LAST_WORDS);
+        }
         if let Some(s) = &seated {
             match (powered_off, Still::take()) {
                 // Already powered off into the seated floppy: put it back
@@ -814,6 +900,51 @@ mod runner {
     /// runner of the owner's PICO-8 does: holding MENU asks it to quit,
     /// POWER and the lid stop it with the screen off, and the volume keys
     /// and the brightness and blue light shortcuts work as in slot.
+    /// A port's message on its loading screen: shown when the port gives
+    /// one, taken off again when it closes it.
+    #[derive(Default)]
+    struct Message {
+        shown: Option<String>,
+        /// The screen as it was before the message: the loading screen.
+        under: Option<Still>,
+    }
+
+    /// How long a port's last words stay up when it stopped before it drew.
+    const LAST_WORDS: Duration = Duration::from_secs(5);
+
+    impl Message {
+        fn follow(&mut self, path: &Path) {
+            let now = read_message(path);
+            if now != self.shown {
+                self.say(now);
+            }
+        }
+
+        fn say(&mut self, now: Option<String>) {
+            match &now {
+                Some(text) => {
+                    if self.under.is_none() {
+                        self.under = Still::take();
+                    }
+                    if let Some(under) = &self.under {
+                        eprintln!("slot: ports: the port says: {text}");
+                        under
+                            .drawn(|rows, stride, w, h| {
+                                crate::boot_screen::message_into(rows, stride, w, h, text)
+                            })
+                            .show();
+                    }
+                }
+                None => {
+                    if let Some(under) = &self.under {
+                        under.show();
+                    }
+                }
+            }
+            self.shown = now;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn watch(
         child: &mut Child,
@@ -825,6 +956,7 @@ mod runner {
         screen: &Screen,
         sound: &Sound,
         seated: Option<&Still>,
+        message: &mut Message,
     ) -> (i32, bool) {
         let mut powered_off = false;
         let nodes: Vec<PathBuf> = keymap.pick_devices(Path::new(DEV), Path::new(SYS));
@@ -856,6 +988,9 @@ mod runner {
         loop {
             if let Ok(Some(status)) = child.try_wait() {
                 return (status.code().unwrap_or(-1), powered_off);
+            }
+            if !sleep.asleep && quitting.is_none() {
+                message.follow(&message_path());
             }
             if let Some(at) = quitting {
                 if at.elapsed() > QUIT_GRACE {

@@ -297,6 +297,53 @@ fn dots_into(dst: &mut [u8], w: u32, h: u32, cy: f32) {
     }
 }
 
+/// Where a starting program's message goes on its loading screen, as parts
+/// of the screen: a dark band over the dots, below the title.
+const MESSAGE_TOP: f32 = 0.86;
+const MESSAGE_BOTTOM: f32 = 0.985;
+const MESSAGE_W: f32 = 0.9;
+const MESSAGE_PX: f32 = 19.0;
+const MESSAGE_MIN_PX: f32 = 12.0;
+
+/// A message the starting program gives, as a port's "Game files not
+/// found", over its loading screen in place of the dots: on a dark band, in
+/// up to three lines. `rows` is the screen as fb0 holds it, `stride` bytes a
+/// row, `w` by `h`, BGRA.
+pub fn message_into(rows: &mut [u8], stride: usize, w: usize, h: usize, text: &str) {
+    let Some(font) = slot_ui::text::label_font() else {
+        return;
+    };
+    let (fw, fh) = (w as f32, h as f32);
+    let (bw, bh) = ((fw * MESSAGE_W) as usize, (fh * (MESSAGE_BOTTOM - MESSAGE_TOP)) as usize);
+    let (bx, by) = ((w - bw) / 2, (fh * MESSAGE_TOP) as usize);
+    if by + bh > h || bw == 0 || bh == 0 {
+        return;
+    }
+    let radius = 12.0;
+    for y in 0..bh {
+        for x in 0..bw {
+            let a = inside(x as f32 + 0.5, y as f32 + 0.5, bw as f32, bh as f32, radius) * 0.92;
+            if a <= 0.0 {
+                continue;
+            }
+            let o = (by + y) * stride + (bx + x) * 4;
+            for c in 0..3 {
+                rows[o + c] = (f32::from(rows[o + c]) * (1.0 - a)).round() as u8;
+            }
+        }
+    }
+    let layout = slot_ui::text::fit(font, text, bw as f32 - 32.0, 3, MESSAGE_PX, MESSAGE_MIN_PX);
+    let cover = slot_ui::text::coverage(bw as u32, bh as u32, &layout);
+    for (i, a) in cover.into_iter().enumerate().filter(|(_, a)| *a > 0) {
+        let (x, y) = (i % bw, i / bw);
+        let o = (by + y) * stride + (bx + x) * 4;
+        let a = f32::from(a) / 255.0;
+        for c in 0..3 {
+            rows[o + c] = (255.0 * a + f32::from(rows[o + c]) * (1.0 - a)).round() as u8;
+        }
+    }
+}
+
 /// The screen as a game frame: `SRC_W` by `SRC_H`, BGRA.
 fn still_of(screen: &[u8], w: u32, h: u32) -> Vec<u8> {
     let (sw, sh) = (slot_gfx::SRC_W, slot_gfx::SRC_H);

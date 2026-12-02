@@ -555,6 +555,19 @@ mod screen {
             Some(Still { rows, stride, w, h })
         }
 
+        /// Whether `other` is this very frame.
+        pub fn same(&self, other: &Still) -> bool {
+            self.rows == other.rows
+        }
+
+        /// This frame with `draw` done to it: its rows, how many bytes
+        /// each, and how many pixels across and down, BGRA.
+        pub fn drawn(&self, draw: impl FnOnce(&mut [u8], usize, usize, usize)) -> Still {
+            let mut rows = self.rows.clone();
+            draw(&mut rows, self.stride, self.w, self.h);
+            Still { rows, ..*self }
+        }
+
         /// Puts this frame in every buffer of fb0, so it stays on screen
         /// whichever buffer is shown and whatever PICO-8 last drew.
         pub fn show(&self) {

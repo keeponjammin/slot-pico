@@ -425,7 +425,9 @@ fn a_new_runtime_keeps_what_portmaster_got_since() {
 fn slots_control_txt_is_put_back_after_portmaster_updated_itself() {
     let d = TempDir::new().unwrap();
     ports::unpack_runtime(d.path(), &current_runtime_zip()).unwrap();
-    assert_eq!(ports::restore_control(d.path()), 0, "nothing to put back");
+    // mod_slot.txt is slot's own, whatever the runtime brought.
+    assert_eq!(ports::restore_control(d.path()), 1);
+    assert_eq!(ports::restore_control(d.path()), 0, "nothing more to put back");
     let pm = ports::portmaster_dir(d.path());
     std::fs::write(pm.join("control.txt"), b"PortMaster's own control").unwrap();
     std::fs::remove_file(pm.join("mod_slot.txt")).unwrap();
@@ -434,15 +436,12 @@ fn slots_control_txt_is_put_back_after_portmaster_updated_itself() {
         std::fs::read(pm.join("control.txt")).unwrap(),
         b"slot's control"
     );
-    assert_eq!(
-        std::fs::read(pm.join("mod_slot.txt")).unwrap(),
-        b"slot's mod"
-    );
+    assert_eq!(std::fs::read(pm.join("mod_slot.txt")).unwrap(), ports::MOD_SLOT);
 
-    // The first runtime kept no copies: there is nothing to put back.
+    // The first runtime kept no copies of control.txt: only slot's mod goes in.
     let old = TempDir::new().unwrap();
     ports::unpack_runtime(old.path(), &runtime_zip()).unwrap();
-    assert_eq!(ports::restore_control(old.path()), 0);
+    assert_eq!(ports::restore_control(old.path()), 1);
 }
 
 #[test]
@@ -905,4 +904,63 @@ fn a_ports_art_is_cropped_to_its_floppys_label() {
     let a = App::boot(root);
     let bare = a.carts().find(|c| c.stem == "Bare").expect("on the shelf");
     assert_eq!(bare.label, None, "written on by hand");
+}
+
+#[test]
+fn a_ports_message_comes_through_mod_slot_and_goes_again() {
+    let d = TempDir::new().unwrap();
+    let mod_slot = d.path().join("mod_slot.txt");
+    std::fs::write(&mod_slot, ports::MOD_SLOT).unwrap();
+    let message = d.path().join("message");
+    let run = |what: &str| {
+        let ok = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!("source '{}'; {what}", mod_slot.display()))
+            .env("SLOT_PORT_MESSAGE", &message)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "{what} failed");
+    };
+    assert_eq!(ports::read_message(&message), None, "none before the port says one");
+    run("pm_message 'Game files not found. See README.md for installation instructions.'");
+    assert_eq!(
+        ports::read_message(&message).as_deref(),
+        Some("Game files not found. See README.md for installation instructions.")
+    );
+    run("pm_platform_helper ./game");
+    assert_eq!(ports::read_message(&message), None, "the game starting closes it");
+    run("pm_message 'Patching' && pm_message_close");
+    assert_eq!(ports::read_message(&message), None);
+}
+
+#[test]
+fn a_port_that_stops_before_it_draws_shows_what_it_last_said() {
+    let crash = "Starting.\n/mnt/sdcard/Games/PORTS/Apotris.sh: line 31:  9630 Segmentation fault      (core dumped) ./Apotris.aarch64\n\n";
+    assert_eq!(
+        ports::last_words(crash).as_deref(),
+        Some("Segmentation fault      (core dumped) ./Apotris.aarch64")
+    );
+    let lib = "\x1b[32mloading\x1b[0m\n./game: error while loading shared libraries: libfoo.so.1: cannot open shared object file: No such file or directory\n";
+    assert_eq!(
+        ports::last_words(lib).as_deref(),
+        Some("./game: error while loading shared libraries: libfoo.so.1: cannot open shared object file: No such file or directory")
+    );
+    assert_eq!(ports::last_words("\x1b[1m\x1b[0m\n   \n---\n"), None, "nothing worth showing");
+}
+
+#[test]
+fn a_ports_message_goes_on_a_dark_band_over_the_loading_dots() {
+    let (w, h) = (720usize, 480usize);
+    let stride = w * 4;
+    let grey = vec![120u8; stride * h];
+    let mut rows = grey.clone();
+    slot::boot_screen::message_into(&mut rows, stride, w, h, "Game files not found.");
+    let px = |rows: &[u8], x: usize, y: usize| rows[y * stride + x * 4];
+    // Above the band, where the title is, nothing changes.
+    assert_eq!(&rows[..stride * 410], &grey[..stride * 410]);
+    // The band's edge is darker, and there is white writing on it.
+    assert!(px(&rows, 60, 445) < 60, "the band is dark");
+    let band = &rows[stride * 413..stride * 472];
+    assert!(band.chunks_exact(4).any(|p| p[0] > 200), "there is writing");
 }

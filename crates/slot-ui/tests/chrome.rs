@@ -767,28 +767,27 @@ fn a_clear_carts_board_goes_into_the_slot_and_comes_out_with_it() {
 }
 
 #[test]
-fn a_floppy_goes_down_into_the_slot_in_one_move_its_shutter_opening() {
+fn a_floppy_goes_in_as_a_cart_does() {
+    let lip = OUT_H as f32 - MOUTH_H;
+    let lands = |c: &Cart| {
+        (0..=400)
+            .map(|s| s as f32 / 400.0)
+            .find(|t| {
+                let q = cart_quad(c, *t);
+                q.y + q.h >= lip
+            })
+            .expect("it reaches the lip")
+    };
     let f = floppy();
+    assert!(
+        (lands(&f) - lands(&cart())).abs() < 0.01,
+        "a floppy lands on the lip when a cart does"
+    );
     let foot = |t: f32| {
         let q = cart_quad(&f, t);
         q.y + q.h
     };
-    // Never resting, never going back: down all the way.
-    let mut was = foot(0.0);
-    for s in 1..=99 {
-        let t = 0.01 * s as f32;
-        let at = foot(t);
-        assert!(
-            at > was - 0.01,
-            "at seat {t} its foot went up: {at} after {was}"
-        );
-        was = at;
-    }
-    let lip = OUT_H as f32 - MOUTH_H;
-    assert!(
-        foot(0.9) > lip + 40.0,
-        "it is well into the slot by the end"
-    );
+    assert!(foot(0.9) > lip + 40.0, "it is well into the slot by the end");
     // Upright all the way, the label up: no turn.
     for s in 0..=10 {
         let out = chrome(&f, 0.1 * s as f32);
