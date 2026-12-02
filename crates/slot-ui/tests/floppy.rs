@@ -71,37 +71,12 @@ fn the_shell_takes_the_colour_and_the_shutter_stays_metal() {
 }
 
 #[test]
-fn a_floppy_turns_over_to_go_in_shutter_first() {
-    use std::f32::consts::PI;
-    let floppy = port(None);
-    assert_eq!(
-        slot_ui::turn_into_slot(&floppy, 0.0),
-        0.0,
-        "upright on the shelf"
-    );
-    assert!(
-        (slot_ui::turn_into_slot(&floppy, 1.0) - PI).abs() < 1e-6,
-        "upside down in the slot"
-    );
-    let half = slot_ui::turn_into_slot(&floppy, 0.5);
-    assert!(half > 0.0 && half < PI);
-    let mut gba = port(None);
-    gba.platform = Platform::Gba;
-    assert_eq!(
-        slot_ui::turn_into_slot(&gba, 1.0),
-        0.0,
-        "a cart goes in as it stands"
-    );
-}
-
-#[test]
-fn the_shutter_opens_while_the_slot_holds_it_at_the_lip() {
-    // The floppy rests on the lip from seat 0.40 and goes down from 0.74.
+fn the_shutter_slides_open_on_the_way_down() {
     assert_eq!(shutter_open(0.0), 0.0);
-    assert_eq!(shutter_open(0.45), 0.0, "closed until it rests on the lip");
-    let half = shutter_open(0.57);
+    assert_eq!(shutter_open(0.15), 0.0, "closed as it sets off");
+    let half = shutter_open(0.375);
     assert!(half > 0.3 && half < 0.7, "half way: {half}");
-    assert_eq!(shutter_open(0.69), 1.0, "open before it goes down");
+    assert_eq!(shutter_open(0.6), 1.0, "open before it is in");
     assert_eq!(shutter_open(1.0), 1.0);
 }
 
@@ -161,15 +136,26 @@ fn a_floppys_label_is_paper_whatever_its_shell() {
             shell.finish = finish;
         }
         // Written on by hand, and printed.
-        for face in [cart_face_with(&cart, None), cart_face_with(&cart, Some(art.clone()))] {
+        for face in [
+            cart_face_with(&cart, None),
+            cart_face_with(&cart, Some(art.clone())),
+        ] {
             for (x, y) in [(40, 150), (150, 220), (260, 290)] {
-                assert_eq!(px(&face, x, y)[3], 255, "{finish:?}: the label is opaque at {x},{y}");
+                assert_eq!(
+                    px(&face, x, y)[3],
+                    255,
+                    "{finish:?}: the label is opaque at {x},{y}"
+                );
             }
         }
         // A corner of the paper no hand writes on: the paper's own colour,
         // not the shell's.
         let hand = cart_face_with(&cart, None);
-        assert_eq!(px(&hand, 40, 150), paper, "{finish:?}: the paper is not tinted");
+        assert_eq!(
+            px(&hand, 40, 150),
+            paper,
+            "{finish:?}: the paper is not tinted"
+        );
     }
 }
 
@@ -185,7 +171,10 @@ fn a_clear_floppy_opens_on_a_clear_bottom_half() {
     let (x, y) = (20, 300);
     assert_eq!(px(&solid, x, y)[3], 255, "a solid bottom half is opaque");
     let a = px(&clear, x, y)[3];
-    assert!(a > 100 && a < 255, "a clear bottom half is see-through: {a}");
+    assert!(
+        a > 100 && a < 255,
+        "a clear bottom half is see-through: {a}"
+    );
     // The disk lies in it as it is.
     assert_eq!(px(&clear, 150, 60), px(&solid, 150, 60));
 }

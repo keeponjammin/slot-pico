@@ -631,7 +631,7 @@ fn a_ports_screenshot_is_the_one_its_port_json_names() {
     );
     assert_eq!(ports::screenshot(&ports.join("Bare.sh")), None);
     assert_eq!(ports::screenshot(&ports.join("Unknown.sh")), None);
-    assert!(ports::boot_still(&ports.join("Bare.sh")).is_none());
+    assert!(ports::boot_picture(&ports.join("Bare.sh")).is_none());
     install_port(
         d.path(),
         "Abbaye.sh",
@@ -639,7 +639,7 @@ fn a_ports_screenshot_is_the_one_its_port_json_names() {
         Some(include_bytes!("fixtures/solid_scan.jpg")),
     );
     assert!(
-        ports::boot_still(&ports.join("Abbaye.sh")).is_some(),
+        ports::boot_picture(&ports.join("Abbaye.sh")).is_some(),
         "many ports come with a JPEG"
     );
     // An older port.json names no screenshot, as L'Abbaye des Morts's does.
@@ -660,29 +660,15 @@ fn a_ports_screenshot_is_the_one_its_port_json_names() {
         Some(ports.join("old/screenshot.jpg"))
     );
     assert!(
-        ports::boot_still(&ports.join("PortMaster.sh")).is_some(),
+        ports::boot_picture(&ports.join("PortMaster.sh")).is_some(),
         "PortMaster powers on with its label"
     );
-}
-
-#[test]
-fn a_four_by_three_screenshot_is_fitted_to_the_panel_with_black_beside_it() {
-    let (w, h) = (slot_gfx::SRC_W as usize, slot_gfx::SRC_H as usize);
-    let red = [255u8, 0, 0, 255].repeat(640 * 480);
-    let still = ports::still_of(&red, 640, 480).unwrap();
-    assert_eq!(still.len(), w * h * 4);
-    let px = |x: usize, y: usize| &still[(y * w + x) * 4..][..4];
-    assert_eq!(px(0, h / 2), [0, 0, 0, 255], "black at the left");
-    assert_eq!(px(w - 1, h / 2), [0, 0, 0, 255], "black at the right");
-    assert_eq!(px(w / 2, 0), [0, 0, 255, 255], "red, as BGRA, to the top");
-    assert_eq!(px(w / 2, h - 1), [0, 0, 255, 255], "and to the bottom");
-
-    let wide = [0u8, 255, 0, 255].repeat(320 * 90);
-    let still = ports::still_of(&wide, 320, 90).unwrap();
-    let px = |x: usize, y: usize| &still[(y * w + x) * 4..][..4];
-    assert_eq!(px(w / 2, 0), [0, 0, 0, 255], "black above a wide one");
-    assert_eq!(px(0, h / 2), [0, 255, 0, 255], "which reaches both sides");
-    assert!(ports::still_of(&[], 0, 0).is_none());
+    assert_eq!(
+        ports::title(&ports.join("Alex vs Bus.sh")).as_deref(),
+        Some("alexvsbus"),
+        "the title port.json gives"
+    );
+    assert_eq!(ports::title(&ports.join("Old.sh")), None);
 }
 
 #[test]
@@ -704,26 +690,39 @@ fn a_port_powers_on_on_its_screenshot_before_it_is_handed_the_device() {
     to_ports_shelf(&mut a);
     assert_eq!(a.selected_stem(), Some("Abbaye"));
     common::through(&mut a, Btn::A);
-    let mut lit_on_the_still = false;
     for _ in 0..240 {
         if a.handing_off().is_some() {
             break;
         }
-        if a.panel_still().is_some() && a.screen_power() >= 1.0 {
-            lit_on_the_still = true;
-        }
         a.update(1.0 / 60.0);
-        // The screenshot is read on a thread of its own.
-        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert!(
         a.handing_off().is_some(),
         "the port was never handed the device"
     );
-    assert!(
-        lit_on_the_still,
-        "the screen came on, on the screenshot, before the hand-off"
+    assert_eq!(
+        a.screen_power(),
+        1.0,
+        "the screen powered on before the port had it"
     );
-    let still = a.panel_still().expect("the screenshot stays on screen");
-    assert_eq!(&still[..4], [0, 0, 0, 255], "black beside a 4:3 picture");
+    assert!(a.panel_still().is_some(), "the boot screen is on the panel");
+    // As the frontend does: the boot screen goes in a texture once.
+    let (id, ..) = a.boot_screen().unwrap();
+    a.set_boot_face(id, slot_gfx::TexId::from_raw(907));
+    let (_, screen, w, h) = a.boot_screen().unwrap();
+    let px = |x: u32, y: u32| &screen[((y * w + x) * 4) as usize..][..3];
+    let card = px(w / 2, h * 3 / 10);
+    assert!(
+        card[0] > 150 && card[1] < 60,
+        "the screenshot, sharp, in the middle: {card:?}"
+    );
+    let mut out = Vec::new();
+    a.draw(&mut out);
+    assert!(
+        out.iter().any(|d| matches!(
+            d,
+            slot_gfx::Draw::Tex { tex, alpha, .. } if *tex == slot_gfx::TexId::from_raw(907) && *alpha >= 1.0
+        )),
+        "the whole boot screen is drawn over the panel, sharp"
+    );
 }

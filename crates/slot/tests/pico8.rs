@@ -534,10 +534,9 @@ fn playing_a_pico8_cart_hands_the_device_over_and_comes_back_to_it() {
     let mut seated = false;
     let mut frames = 0;
     while a.handing_off().is_none() {
-        assert_eq!(
-            a.screen_power(),
-            0.0,
-            "the screen went dark before PICO-8 had it: the seated cart stays on screen instead"
+        assert!(
+            a.screen_power() == 0.0 || seated,
+            "the screen came on before the cart was seated"
         );
         a.update(1.0 / 60.0);
         frames += 1;
@@ -545,11 +544,17 @@ fn playing_a_pico8_cart_hands_the_device_over_and_comes_back_to_it() {
         seated |= a.seat() >= 1.0;
     }
     assert!(seated, "handed off before the cart was seated");
+    assert_eq!(
+        a.screen_power(),
+        1.0,
+        "PICO-8 is handed a screen powered on, as a game's would be, onto its boot screen"
+    );
+    assert!(a.panel_still().is_some(), "the boot screen is on the panel");
     let played = frames as f32 / 60.0;
     assert!(
-        played >= slot::app::HAND_OFF_AT - 1.0 / 60.0,
-        "handed off after {played} s, before the insert's {} s",
-        slot::app::HAND_OFF_AT
+        played >= slot::app::SEATED_AT - 1.0 / 60.0,
+        "handed off after {played} s, before the cart was in, at {} s",
+        slot::app::SEATED_AT
     );
     assert_eq!(
         a.take_hand_off(),

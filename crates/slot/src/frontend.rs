@@ -46,6 +46,9 @@ pub struct Frontend {
     last: Instant,
     draws: Vec<Draw>,
     picture: Option<Picture>,
+    /// The boot screen's texture, and which one is in it.
+    boot_tex: Option<TexId>,
+    boot_sent: Option<u64>,
     ds: crate::ds_view::DsView,
     polaroid_texes: Vec<TexId>,
     title_tex: Option<TexId>,
@@ -630,6 +633,8 @@ impl Frontend {
             last: now,
             draws: Vec::new(),
             picture: None,
+            boot_tex: None,
+            boot_sent: None,
             ds: Default::default(),
             polaroid_texes: Vec::new(),
             title_tex: None,
@@ -1288,7 +1293,22 @@ impl Frontend {
         }
     }
 
+    /// Puts each boot screen in its texture once, and tells the app which.
+    fn sync_boot_screen(&mut self, compositor: &mut Compositor) {
+        let mut uploaded = None;
+        if let Some((id, rgba, w, h)) = self.session.app().boot_screen() {
+            if self.boot_sent != Some(id) {
+                uploaded = Some((id, upload_rgba(compositor, &mut self.boot_tex, w, h, rgba)));
+            }
+        }
+        if let Some((id, tex)) = uploaded {
+            self.boot_sent = Some(id);
+            self.session.app_mut().set_boot_face(id, tex);
+        }
+    }
+
     fn prepare(&mut self, compositor: &mut Compositor) -> bool {
+        self.sync_boot_screen(compositor);
         compositor.set_blue_light(self.session.app().blue_light());
         compositor.set_dim(self.session.app().dim());
         compositor.set_saturation(self.session.app().saturation());

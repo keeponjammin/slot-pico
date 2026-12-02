@@ -139,10 +139,10 @@ fn labels_dir(root: &Path) -> PathBuf {
     root.join("Labels").join(PLATFORM_DIR)
 }
 
-/// The screenshot PortMaster keeps of the port `script` runs: named in the
-/// `port.json` (or the older `<name>.port.json`) of the folder beside it
-/// whose items list the script.
-pub fn screenshot(script: &Path) -> Option<PathBuf> {
+/// What PortMaster tells of the port `script` runs: the folder beside it
+/// whose `port.json` (or older `<name>.port.json`) lists the script among
+/// its items, and that file.
+fn port_info(script: &Path) -> Option<(PathBuf, serde_json::Value)> {
     let name = script.file_name()?.to_string_lossy().to_lowercase();
     let dirs = std::fs::read_dir(script.parent()?).ok()?;
     for dir in dirs
@@ -170,67 +170,54 @@ pub fn screenshot(script: &Path) -> Option<PathBuf> {
                     .filter_map(|i| i.as_str())
                     .any(|i| i.to_lowercase() == name)
             });
-            if !lists {
-                continue;
+            if lists {
+                return Some((dir, json));
             }
-            // Older ports name none, and keep one under its usual names.
-            let named = json["attr"]["image"]["screenshot"].as_str();
-            return named
-                .into_iter()
-                .chain(["screenshot.png", "screenshot.jpg", "screenshot.jpeg"])
-                .map(|shot| dir.join(shot))
-                .find(|path| path.is_file());
         }
     }
     None
 }
 
-/// What the screen shows as a port powers on, until the port draws: its
-/// screenshot, or for the PortMaster cart its label, fitted to the panel
-/// with black around, as a game frame (`SRC_W` by `SRC_H`, BGRA). `None`
-/// when there is none, or it is no PNG, JPEG or WebP slot reads: ports
-/// come with all three.
-pub fn boot_still(script: &Path) -> Option<Vec<u8>> {
+/// The screenshot PortMaster keeps of the port `script` runs: the one its
+/// `port.json` names, or under the usual names, which older ones keep it by.
+pub fn screenshot(script: &Path) -> Option<PathBuf> {
+    let (dir, json) = port_info(script)?;
+    let named = json["attr"]["image"]["screenshot"]
+        .as_str()
+        .map(|s| dir.join(s));
+    named
+        .into_iter()
+        .chain(["screenshot.png", "screenshot.jpg", "screenshot.jpeg"].map(|s| dir.join(s)))
+        .find(|path| path.is_file())
+}
+
+/// The port's name as PortMaster gives it, for "Alex vs Bus.sh" "Alex vs
+/// Bus: The Race".
+pub fn title(script: &Path) -> Option<String> {
+    let (_, json) = port_info(script)?;
+    json["attr"]["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// What the screen shows as a port starts: its screenshot, or for the
+/// PortMaster cart its label. `None` when there is none, or it is no PNG,
+/// JPEG or WebP slot reads: ports come with all three.
+pub fn boot_picture(script: &Path) -> Option<crate::boot_screen::Picture> {
     let bytes = match is_portmaster(script) {
         true => PORTMASTER_LABEL.to_vec(),
         false => std::fs::read(screenshot(script)?).ok()?,
     };
     let png = crate::art::make::as_png(&bytes)?;
-    let (rgba, sw, sh) = slot_ui::decode_png_bytes(&png)?;
-    still_of(&rgba, sw, sh)
-}
-
-/// `rgba`, `sw` by `sh`, as large as fits a game frame keeping its shape,
-/// in the middle of it, the rest black, in BGRA.
-pub fn still_of(rgba: &[u8], sw: u32, sh: u32) -> Option<Vec<u8>> {
-    let (w, h) = (slot_gfx::SRC_W, slot_gfx::SRC_H);
-    if sw == 0 || sh == 0 {
-        return None;
-    }
-    let wider = u64::from(sw) * u64::from(h) >= u64::from(sh) * u64::from(w);
-    let (fw, fh) = match wider {
-        true => (
-            w,
-            ((w as f32 * sh as f32 / sw as f32).round() as u32).clamp(1, h),
-        ),
-        false => (
-            ((h as f32 * sw as f32 / sh as f32).round() as u32).clamp(1, w),
-            h,
-        ),
-    };
-    let picture = slot_ui::cover_rgba(rgba, sw, sh, fw, fh)?;
-    let (x0, y0) = ((w - fw) / 2, (h - fh) / 2);
-    let mut still = vec![0u8; (w * h * 4) as usize];
-    for px in still.chunks_exact_mut(4) {
-        px[3] = 0xff;
-    }
-    for (y, row) in picture.chunks_exact((fw * 4) as usize).enumerate() {
-        for (x, px) in row.chunks_exact(4).enumerate() {
-            let at = (((y0 + y as u32) * w + x0 + x as u32) * 4) as usize;
-            still[at..at + 4].copy_from_slice(&[px[2], px[1], px[0], 0xff]);
-        }
-    }
-    Some(still)
+    let (rgba, w, h) = slot_ui::decode_png_bytes(&png)?;
+    Some(crate::boot_screen::Picture {
+        rgba,
+        w,
+        h,
+        pixel_art: false,
+    })
 }
 
 /// PortMaster updates itself by unpacking its release over its folder, and

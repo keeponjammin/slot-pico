@@ -73,24 +73,26 @@ const DS_INSERT_FLY_S: f32 = 1.8;
 const DS_PART_S: f32 = 0.3;
 const DS_EJECT_FLY_S: f32 = 1.8;
 const DS_CLICK_GAP_S: f32 = 0.53;
-/// A floppy takes its time: its shutter opens on the way in.
-const FLOPPY_INSERT_FLY_S: f32 = 1.1;
-const FLOPPY_EJECT_FLY_S: f32 = 0.8;
+/// A floppy takes a little longer than a cart: its shutter slides open on
+/// the way in.
+const FLOPPY_INSERT_FLY_S: f32 = 0.6;
+const FLOPPY_EJECT_FLY_S: f32 = 0.6;
+/// How long a cart wholly in the slot waits before the screen comes on.
+const SHORT_HOLD_S: f32 = 0.06;
 
 pub const POWER_ON_S: f32 = 0.22;
 
 pub(crate) const POWER_OFF_S: f32 = 0.16;
 
-/// When slot hands PICO-8 the device: the cart seated in the slot and held
-/// there, as any cart is before its screen comes on. That frame stays on
-/// screen while PICO-8 starts, instead of going dark.
-pub const HAND_OFF_AT: f32 = INSERT_S;
-
-/// When slot hands a port the device: once its screen has powered on, on
-/// the port's screenshot, and has been seen lit, as a game's would. The
-/// screenshot stays on screen while the port starts.
-pub const PORT_HAND_OFF_AT: f32 = INSERT_S + POWER_ON_S + PORT_LIT_HOLD_S;
-const PORT_LIT_HOLD_S: f32 = 0.1;
+/// When slot hands a program of its own the device, a port or the owner's
+/// PICO-8: once the cart is seated and its screen has powered on, as a
+/// game's does, onto the game's boot screen (see `boot_screen`), which then
+/// sharpens and is seen whole. It stays on screen while the program starts.
+pub const HAND_OFF_AT: f32 = INSERT_S + POWER_ON_S + BOOT_SHARPEN_S + BOOT_HOLD_S;
+/// The boot screen shows first as a game frame, which the power-on lights,
+/// then whole, over this long.
+const BOOT_SHARPEN_S: f32 = 0.15;
+const BOOT_HOLD_S: f32 = 0.05;
 
 const FOOTER_SLIDE_S: f32 = POWER_ON_S;
 
@@ -714,10 +716,13 @@ pub struct App {
     outside: Option<crate::outside::Outside>,
     /// Getting the runtime ports need, the first time one is played.
     ports_fetch: Option<crate::ports::Fetch>,
-    /// What a seated port powers on with, until it draws: its screenshot as
-    /// a game frame, read on a thread of its own while the floppy goes in.
-    port_still: Option<Vec<u8>>,
-    port_still_job: Option<std::thread::JoinHandle<Option<Vec<u8>>>>,
+    /// What the screen shows while a program slot hands the device to
+    /// starts: made on a thread of its own while the cart goes in, numbered so
+    /// the frontend uploads each once, and the texture it is in.
+    boot: Option<(u64, crate::boot_screen::Boot)>,
+    boot_job: Option<(u64, std::thread::JoinHandle<crate::boot_screen::Boot>)>,
+    boot_face: Option<(u64, TexId)>,
+    boot_next: u64,
     /// A floppy's metal shutter alone, which slides open as it goes in.
     floppy_shutter: Option<TexId>,
     /// The program slot handed the device to has given it back but is still
@@ -985,6 +990,32 @@ pub struct FaceWant {
     pub shelf: usize,
     pub index: usize,
     pub on_screen: bool,
+}
+
+/// The boot screen of `cart`, which slot hands to a program of its own, on a
+/// `w` by `h` screen: a port's screenshot and name, or a PICO-8 cart's label,
+/// pixels kept square, and its name.
+fn boot_screen_of(cart: &Cart, w: u32, h: u32) -> crate::boot_screen::Boot {
+    let (picture, title) = match cart.platform {
+        Platform::Ports => (
+            crate::ports::boot_picture(&cart.rom),
+            crate::ports::title(&cart.rom),
+        ),
+        _ => (
+            cart.label
+                .as_deref()
+                .and_then(slot_ui::decode_png)
+                .map(|(rgba, w, h)| crate::boot_screen::Picture {
+                    rgba,
+                    w,
+                    h,
+                    pixel_art: true,
+                }),
+            None,
+        ),
+    };
+    let title = title.unwrap_or_else(|| cart.stem.clone());
+    crate::boot_screen::compose(picture.as_ref(), &title, w, h)
 }
 
 fn retain_headers(carts: &[Cart]) {
@@ -1266,8 +1297,10 @@ impl App {
             relaunching: false,
             outside: None,
             ports_fetch: None,
-            port_still: None,
-            port_still_job: None,
+            boot: None,
+            boot_job: None,
+            boot_face: None,
+            boot_next: 0,
             floppy_shutter: None,
             outside_quitting: false,
             repairing: false,
@@ -4330,6 +4363,11 @@ impl App {
     }
 
     fn picture(&self) -> (Sizing, [f32; 4]) {
+        // A cart handed to a program of its own shows its boot screen, made
+        // to the panel's shape, not a game's picture.
+        if self.seated_outside && self.seated_cart().is_some() {
+            return (Sizing::Panel, WHOLE_TEXTURE);
+        }
         let platform = self.playing_platform();
         video_mode::picture_for(
             platform,
@@ -5359,7 +5397,8 @@ impl App {
     /// starts again after one.
     pub fn back_from_outside(&mut self) {
         self.outside = None;
-        self.port_still = None;
+        self.boot = None;
+        self.boot_job = None;
         // The frame that handed off had just begun to light the screen; the
         // one on screen is the seated cart before that, as slot left it.
         self.screen = 0.0;
@@ -7673,7 +7712,7 @@ impl App {
         self.keep_ble_warm();
         self.poll_invites();
         self.poll_ports_fetch();
-        self.poll_port_still();
+        self.poll_boot_screen();
         self.sync_prejoin();
         self.settle_switch();
         self.sync_bottom_backlight();
@@ -7713,6 +7752,7 @@ impl App {
         let mut touched = false;
         let at = self.shelf_at;
         let fly = self.fly_rates();
+        let hold = self.seated_hold_rate();
         let clicks = self.cart_clicks();
         let held = self.outside_quitting;
         let next = match &mut self.phase {
@@ -7734,9 +7774,12 @@ impl App {
                 ..
             } => {
                 let was = *t;
-                *t += match *t < SEATED_AT {
-                    true => dt * fly.0,
-                    false => dt,
+                *t += if *t < SEATED_AT {
+                    dt * fly.0
+                } else if *t < INSERT_S {
+                    dt * hold
+                } else {
+                    dt
                 };
                 let at = SEATED_AT - clicks.0.lead() * fly.0;
                 touched = !*resumed && was < at && *t >= at;
@@ -7988,9 +8031,9 @@ impl App {
             return None;
         }
         let lit = match self.playing_platform() {
+            // A program's screen, until its boot screen is made.
+            _ if self.seated_outside => [0x00, 0x00, 0x00],
             Platform::Gb => [0x9b, 0xa5, 0x82],
-            // A port's screen, until its screenshot is read or with none.
-            Platform::Ports => [0x00, 0x00, 0x00],
             _ => [0xe6, 0xe4, 0xda],
         };
         let k = (self.blank_s / BLANK_WARM_S).min(1.0);
@@ -8431,6 +8474,16 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// How fast the seated cart's wait before the screen comes on passes. A
+    /// Game Boy cart stands out of the slot meanwhile; a floppy and a PICO-8
+    /// cart go wholly in, and the screen comes on as soon as they are.
+    fn seated_hold_rate(&self) -> f32 {
+        match self.seated_cart().map(|c| c.platform) {
+            Some(Platform::Ports | Platform::Pico8) => INSERT_HOLD_S / SHORT_HOLD_S,
+            _ => 1.0,
         }
     }
 
@@ -8955,11 +9008,13 @@ impl App {
                 return self.hud.draw(self.canvas(), self.now(), out);
             }
             Phase::Inserting { .. } if self.powering_up() && self.framed_panel() => {
-                self.draw_powering(out)
+                self.draw_powering(out);
+                self.draw_boot_screen(out);
             }
             Phase::Inserting { cart, .. } if self.powering_up() => {
                 self.draw_background(out);
                 self.chrome(cart, 0.0, out);
+                self.draw_boot_screen(out);
             }
             Phase::Inserting { cart, resumed, .. } => {
                 if !resumed {
@@ -11166,15 +11221,20 @@ impl App {
         }
         self.seated_platform = Some(platform);
         self.seated_outside = outside;
-        self.port_still = None;
-        self.port_still_job = (platform == Platform::Ports)
-            .then(|| {
-                std::thread::Builder::new()
-                    .name("slot-port-still".into())
-                    .spawn(move || crate::ports::boot_still(&rom))
-                    .ok()
-            })
-            .flatten();
+        self.boot = None;
+        self.boot_job = None;
+        if outside {
+            let id = self.boot_next;
+            self.boot_next += 1;
+            let canvas = self.canvas();
+            let (w, h) = (canvas.w.round() as u32, canvas.h.round() as u32);
+            let cart = self.shelf().carts[at].clone();
+            self.boot_job = std::thread::Builder::new()
+                .name("slot-boot-screen".into())
+                .spawn(move || boot_screen_of(&cart, w, h))
+                .ok()
+                .map(|job| (id, job));
+        }
         eprintln!(
             "slot: launch: insert {cart} at {:.1} ms",
             crate::boot_time::ms()
@@ -11308,39 +11368,79 @@ impl App {
         if self.relaunching || self.outside.is_some() {
             return;
         }
-        // A port powers on first, as a game does, on its screenshot, which
-        // stays on screen while the port starts.
-        let at = match self.seated_platform == Some(Platform::Ports) {
-            true => PORT_HAND_OFF_AT,
-            false => HAND_OFF_AT,
+        let Phase::Inserting {
+            t, resumed: false, ..
+        } = self.phase
+        else {
+            return;
         };
-        let ready = matches!(
-            self.phase,
-            Phase::Inserting { t, resumed: false, .. } if t >= at
-        );
-        if ready && self.seated_outside {
+        // The screen powers on first, as a game's does, onto the boot
+        // screen, which then stays while the program starts. It is made
+        // while the cart goes in; one not made by now is waited for here.
+        if t >= HAND_OFF_AT && self.seated_outside {
+            if let Some((id, job)) = self.boot_job.take() {
+                self.boot = job.join().ok().map(|boot| (id, boot));
+            }
             self.hand_off();
         }
     }
 
-    fn poll_port_still(&mut self) {
-        if self.port_still_job.as_ref().is_some_and(|j| j.is_finished()) {
-            self.port_still = self
-                .port_still_job
-                .take()
-                .and_then(|j| j.join().ok())
-                .flatten();
+    fn poll_boot_screen(&mut self) {
+        if self.boot_job.as_ref().is_some_and(|(_, j)| j.is_finished()) {
+            if let Some((id, job)) = self.boot_job.take() {
+                self.boot = job.join().ok().map(|boot| (id, boot));
+            }
         }
     }
 
-    /// The still a port powers on with, while it does: what goes on the
-    /// panel in place of a game frame. `None` while it is still being read,
-    /// or the port has none, and the panel powers on dark.
+    /// The boot screen as a game frame, while the screen powers on onto it:
+    /// what goes on the panel in place of a game's. `None` while it is still
+    /// being made, and the panel powers on dark.
     pub fn panel_still(&self) -> Option<&[u8]> {
-        if !self.powering_up() || self.playing_platform() != Platform::Ports {
+        if !self.powering_up() || !self.seated_outside {
             return None;
         }
-        self.port_still.as_deref()
+        self.boot.as_ref().map(|(_, b)| b.still.as_slice())
+    }
+
+    /// The boot screen whole, for the frontend to upload once, by its
+    /// number: RGBA, `w` by `h`.
+    pub fn boot_screen(&self) -> Option<(u64, &[u8], u32, u32)> {
+        self.boot
+            .as_ref()
+            .map(|(id, b)| (*id, b.screen.as_slice(), b.w, b.h))
+    }
+
+    /// The texture the frontend put boot screen `id` in.
+    pub fn set_boot_face(&mut self, id: u64, face: TexId) {
+        self.boot_face = Some((id, face));
+    }
+
+    /// The boot screen whole over the powered panel, once it is lit: it
+    /// sharpens out of the game frame the power-on lit.
+    fn draw_boot_screen(&self, out: &mut Vec<Draw>) {
+        let Phase::Inserting { t, .. } = self.phase else {
+            return;
+        };
+        let (Some((id, _)), Some((face_id, tex))) = (&self.boot, self.boot_face) else {
+            return;
+        };
+        if *id != face_id || !self.seated_outside {
+            return;
+        }
+        let alpha = ((t - INSERT_S - POWER_ON_S) / BOOT_SHARPEN_S).clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return;
+        }
+        let canvas = self.canvas();
+        out.push(Draw::Tex {
+            x: 0.0,
+            y: 0.0,
+            w: canvas.w,
+            h: canvas.h,
+            tex,
+            alpha,
+        });
     }
 
     /// PICO-8 runs as its own program: remember where the shelf was and that

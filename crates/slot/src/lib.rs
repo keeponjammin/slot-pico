@@ -11,6 +11,7 @@ pub mod audio;
 pub mod baseos;
 pub mod bezel;
 pub mod ble;
+pub mod boot_screen;
 pub mod boot_time;
 pub mod bootlogo;
 pub mod box_art;
