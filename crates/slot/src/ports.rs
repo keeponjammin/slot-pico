@@ -401,6 +401,49 @@ pub fn read_message(path: &Path) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// What a port that stopped before it showed anything last said, from its
+/// output: the last line with words in it, without colour codes or the
+/// "script.sh: line 31: 9630" bash puts before a crash.
+pub fn last_words(log: &str) -> Option<String> {
+    let line = log
+        .lines()
+        .rev()
+        .map(|l| strip_colours(l).trim().to_string())
+        .find(|l| l.chars().any(char::is_alphabetic))?;
+    let line = match line.split_once(": line ") {
+        Some((_, rest)) => match rest.split_once(": ") {
+            Some((n, rest)) if n.chars().all(|c| c.is_ascii_digit()) => rest.trim().to_string(),
+            _ => line.clone(),
+        },
+        None => line,
+    };
+    let line = match line.split_once(' ') {
+        Some((pid, rest)) if !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()) => {
+            rest.trim().to_string()
+        }
+        _ => line,
+    };
+    Some(line)
+}
+
+fn strip_colours(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // ESC [ ... letter
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn environment(root: &Path, mappings: &[String], pads: &str) -> Vec<(&'static str, String)> {
     let labelled: Vec<String> = mappings.iter().map(|m| as_labelled(m)).collect();
     let mut env = vec![
@@ -758,6 +801,9 @@ mod runner {
         }
         eprintln!("slot: ports: {}", script.display());
         let _ = std::fs::remove_file(message_path());
+        // The loading screen, to tell later whether the port ever drew.
+        let loading = Still::take();
+        let mut message = Message::default();
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -778,6 +824,7 @@ mod runner {
             &screen,
             &sound,
             seated.as_ref(),
+            &mut message,
         );
         // gptokeyb and whatever else the script left running go with it.
         signal(pgid, libc::SIGCONT);
@@ -785,6 +832,22 @@ mod runner {
         std::thread::sleep(Duration::from_millis(100));
         signal(pgid, libc::SIGKILL);
         eprintln!("slot: ports: exited {status}");
+        // It stopped before it showed anything, and said nothing about why:
+        // show what it last printed, as a crash or a missing library.
+        let drew = match (&loading, Still::take()) {
+            (Some(loading), Some(now)) => !loading.same(&now),
+            _ => true,
+        };
+        if !powered_off && !drew && message.shown.is_none() {
+            let logs = crate::root::logs_dir(root).join("ports.log");
+            let words = std::fs::read_to_string(logs)
+                .ok()
+                .and_then(|log| last_words(&log))
+                .unwrap_or_else(|| "It stopped before it started.".into());
+            eprintln!("slot: ports: it stopped saying: {words}");
+            message.say(Some(words));
+            std::thread::sleep(LAST_WORDS);
+        }
         if let Some(s) = &seated {
             match (powered_off, Still::take()) {
                 // Already powered off into the seated floppy: put it back
@@ -846,12 +909,18 @@ mod runner {
         under: Option<Still>,
     }
 
+    /// How long a port's last words stay up when it stopped before it drew.
+    const LAST_WORDS: Duration = Duration::from_secs(5);
+
     impl Message {
         fn follow(&mut self, path: &Path) {
             let now = read_message(path);
-            if now == self.shown {
-                return;
+            if now != self.shown {
+                self.say(now);
             }
+        }
+
+        fn say(&mut self, now: Option<String>) {
             match &now {
                 Some(text) => {
                     if self.under.is_none() {
@@ -887,6 +956,7 @@ mod runner {
         screen: &Screen,
         sound: &Sound,
         seated: Option<&Still>,
+        message: &mut Message,
     ) -> (i32, bool) {
         let mut powered_off = false;
         let nodes: Vec<PathBuf> = keymap.pick_devices(Path::new(DEV), Path::new(SYS));
@@ -913,7 +983,6 @@ mod runner {
         let mut levels = Levels::default();
         let mut unsaved: Option<Millis> = None;
         let mut quitting: Option<Instant> = None;
-        let mut message = Message::default();
         let began = Instant::now();
         let mut buf = [0u8; EVENT_BYTES * 16];
         loop {

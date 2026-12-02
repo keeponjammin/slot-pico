@@ -935,6 +935,21 @@ fn a_ports_message_comes_through_mod_slot_and_goes_again() {
 }
 
 #[test]
+fn a_port_that_stops_before_it_draws_shows_what_it_last_said() {
+    let crash = "Starting.\n/mnt/sdcard/Games/PORTS/Apotris.sh: line 31:  9630 Segmentation fault      (core dumped) ./Apotris.aarch64\n\n";
+    assert_eq!(
+        ports::last_words(crash).as_deref(),
+        Some("Segmentation fault      (core dumped) ./Apotris.aarch64")
+    );
+    let lib = "\x1b[32mloading\x1b[0m\n./game: error while loading shared libraries: libfoo.so.1: cannot open shared object file: No such file or directory\n";
+    assert_eq!(
+        ports::last_words(lib).as_deref(),
+        Some("./game: error while loading shared libraries: libfoo.so.1: cannot open shared object file: No such file or directory")
+    );
+    assert_eq!(ports::last_words("\x1b[1m\x1b[0m\n   \n---\n"), None, "nothing worth showing");
+}
+
+#[test]
 fn a_ports_message_goes_on_a_dark_band_over_the_loading_dots() {
     let (w, h) = (720usize, 480usize);
     let stride = w * 4;

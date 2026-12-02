@@ -555,6 +555,11 @@ mod screen {
             Some(Still { rows, stride, w, h })
         }
 
+        /// Whether `other` is this very frame.
+        pub fn same(&self, other: &Still) -> bool {
+            self.rows == other.rows
+        }
+
         /// This frame with `draw` done to it: its rows, how many bytes
         /// each, and how many pixels across and down, BGRA.
         pub fn drawn(&self, draw: impl FnOnce(&mut [u8], usize, usize, usize)) -> Still {
