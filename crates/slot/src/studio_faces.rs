@@ -166,12 +166,27 @@ fn ground_chip(deep: [u8; 3]) -> Vec<u8> {
     out
 }
 
+/// Where on a bare cart of `shape`, `w` by `h`, a 20 by 20 patch of its
+/// plastic lies, for a shell colour's chip: the middle of a Game Boy pak,
+/// but a floppy's middle is its paper label, and a PICO-8 cart's its label
+/// recess.
+fn chip_spot(shape: slot_ui::CartShape, w: u32, h: u32) -> (u32, u32) {
+    match shape {
+        // Between the shutter's track and the label.
+        slot_ui::CartShape::Floppy => (50, slot_ui::FLOPPY_LABEL_Y - 24),
+        // Above the label, between the screws.
+        slot_ui::CartShape::Pico8 => (w / 2 - 10, 4),
+        _ => (w / 2 - 10, h / 2 - 10),
+    }
+}
+
 fn plastic_chip(cart: &Cart, shell: ShellChoice) -> Vec<u8> {
     let mut tinted = cart.clone();
     tinted.shell = Some(shell);
     let face = bare_face(&tinted);
-    let backing = cart_backing(cart_shape(&tinted));
-    let (x0, y0) = (face.w / 2 - 10, face.h / 2 - 10);
+    let shape = cart_shape(&tinted);
+    let backing = cart_backing(shape);
+    let (x0, y0) = chip_spot(shape, face.w, face.h);
     let mut out = Vec::with_capacity((CHIP * CHIP * 4) as usize);
     for y in 0..CHIP {
         for x in 0..CHIP {

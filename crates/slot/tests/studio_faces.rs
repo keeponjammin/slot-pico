@@ -191,3 +191,39 @@ fn a_worn_logo_previews_automatic_from_the_wheel() {
         "no JPEG wheel preview"
     );
 }
+
+/// The middle of each solid preset's chip, for a cart of `platform`.
+fn preset_chips(platform: Platform) -> Vec<([u8; 3], [u8; 3])> {
+    let mut c = cart(None);
+    c.platform = platform;
+    let atlas = chip_atlas(&c, None);
+    shell_presets()
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, p))| p.finish == slot_ui::Finish::Solid)
+        .map(|(i, (_, p))| {
+            let (x, y) = (i as u32 * CHIP + CHIP / 2, CHIP / 2);
+            let at = ((y * atlas.w + x) * 4) as usize;
+            (
+                p.colour,
+                [atlas.rgba[at], atlas.rgba[at + 1], atlas.rgba[at + 2]],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_floppys_and_a_pico8_carts_chips_show_their_shell_colours() {
+    for platform in [Platform::Gba, Platform::Ports, Platform::Pico8] {
+        for (want, got) in preset_chips(platform) {
+            let near = want
+                .iter()
+                .zip(got)
+                .all(|(w, g)| (*w as i32 - g as i32).abs() <= 60);
+            assert!(
+                near,
+                "{platform:?}: a {want:?} shell shows as {got:?} on its chip"
+            );
+        }
+    }
+}
