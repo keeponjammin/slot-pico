@@ -969,6 +969,20 @@ fn a_pico8_cart_prints_its_own_label_and_a_screenshot_without_wifi() {
 }
 
 #[test]
+fn a_port_prints_its_art_and_a_screenshot_without_wifi() {
+    let mut s = Studio::new(cart(Platform::Ports, true), false);
+    assert_eq!(
+        s.sheet,
+        vec![LabelKind::Real, LabelKind::Shot, LabelKind::Hand],
+        "a port's labels come from the card, as PICO-8's"
+    );
+    assert_eq!(s.press(Btn::A), Some(Effect::Fetch));
+    s.art_arrived(true, false, false);
+    assert_eq!(s.sheet, vec![LabelKind::Real, LabelKind::Hand]);
+    assert_eq!(s.press(Btn::A), Some(Effect::Apply(LabelKind::Real)));
+}
+
+#[test]
 fn a_game_boy_cart_still_prints_from_the_index_over_wifi() {
     let mut s = Studio::new(cart(Platform::Gb, true), false);
     assert_eq!(s.sheet, vec![LabelKind::Hand]);

@@ -522,6 +522,12 @@ fn ports_installed_in_portmaster_are_on_the_shelf_once_it_quits() {
     )
     .unwrap();
     std::fs::create_dir_all(ports::ports_dir(d.path()).join("abombniball")).unwrap();
+    install_port(
+        d.path(),
+        "Alex vs Bus.sh",
+        "alexvsbus",
+        Some(&png_of(64, 48, [10, 200, 10])),
+    );
     a.back_from_outside();
     for _ in 0..120 {
         a.update(1.0 / 60.0);
@@ -532,6 +538,21 @@ fn ports_installed_in_portmaster_are_on_the_shelf_once_it_quits() {
         a.shelf_stems().contains(&"Abombniball"),
         "the new port is on the shelf: {:?}",
         a.shelf_stems()
+    );
+    let labelled = |stem: &str| {
+        a.carts()
+            .find(|c| c.stem == stem)
+            .map(|c| c.label.is_some())
+    };
+    assert_eq!(
+        labelled("Alex vs Bus"),
+        Some(true),
+        "it wears its art at once"
+    );
+    assert_eq!(
+        labelled("Abombniball"),
+        Some(false),
+        "no art: written by hand"
     );
 }
 
@@ -726,4 +747,162 @@ fn a_port_powers_on_on_its_screenshot_before_it_is_handed_the_device() {
         )),
         "the whole boot screen is drawn over the panel, sharp"
     );
+}
+
+/// The colour in the middle of a label PNG, and its size.
+fn middle_of(png: &[u8]) -> ((u32, u32), [u8; 3]) {
+    let (rgba, w, h) = slot_ui::decode_png_bytes(png).expect("a PNG");
+    let at = (((h / 2) * w + w / 2) * 4) as usize;
+    ((w, h), [rgba[at], rgba[at + 1], rgba[at + 2]])
+}
+
+#[test]
+fn a_port_wears_its_cover_or_else_its_screenshot_on_its_label() {
+    let d = TempDir::new().unwrap();
+    let root = d.path();
+    let ports = ports::ports_dir(root);
+    let labels = root.join("Labels/PORTS");
+    install_port(
+        root,
+        "Abbaye.sh",
+        "abbaye",
+        Some(&png_of(64, 48, [10, 10, 200])),
+    );
+    std::fs::write(
+        ports.join("abbaye/cover.png"),
+        png_of(64, 48, [200, 10, 10]),
+    )
+    .unwrap();
+    install_port(
+        root,
+        "Alex vs Bus.sh",
+        "alexvsbus",
+        Some(&png_of(64, 48, [10, 200, 10])),
+    );
+    install_port(root, "Bare.sh", "bare", None);
+    // An older port, with a JPEG its port.json does not name.
+    std::fs::create_dir_all(ports.join("old")).unwrap();
+    std::fs::write(ports.join("Old.sh"), b"#!/bin/bash\n").unwrap();
+    std::fs::write(
+        ports.join("old/port.json"),
+        r#"{"items": ["Old.sh", "old"], "attr": {}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ports.join("old/screenshot.jpg"),
+        include_bytes!("fixtures/solid_scan.jpg"),
+    )
+    .unwrap();
+
+    // A newer port.json lists its covers.
+    install_port(
+        root,
+        "Sprout.sh",
+        "sprout",
+        Some(&png_of(64, 48, [10, 200, 10])),
+    );
+    std::fs::create_dir_all(ports.join("sprout/art")).unwrap();
+    std::fs::write(
+        ports.join("sprout/art/box.png"),
+        png_of(64, 48, [200, 200, 10]),
+    )
+    .unwrap();
+    std::fs::write(
+        ports.join("sprout/port.json"),
+        r#"{"items": ["Sprout.sh", "sprout/"], "attr": {"image": {"screenshot": "screenshot.png", "covers": ["art/box.png"], "thumbnail": null}}}"#,
+    )
+    .unwrap();
+
+    ports::stock_shelf(root);
+    let size = (ports::LABEL_W, ports::LABEL_H);
+    let sprout = std::fs::read(labels.join("Sprout.png")).expect("a label from the cover");
+    assert_eq!(
+        middle_of(&sprout),
+        (size, [200, 200, 10]),
+        "the cover it lists"
+    );
+    assert_eq!(
+        size,
+        (slot_ui::FLOPPY_LABEL_W * 2, slot_ui::FLOPPY_LABEL_H * 2)
+    );
+    let cover = std::fs::read(labels.join("Abbaye.png")).expect("a label from the cover");
+    assert_eq!(
+        middle_of(&cover),
+        (size, [200, 10, 10]),
+        "the cover, not the screenshot"
+    );
+    let shot = std::fs::read(labels.join("Alex vs Bus.png")).expect("a label from the screenshot");
+    assert_eq!(middle_of(&shot), (size, [10, 200, 10]));
+    assert_eq!(
+        middle_of(&std::fs::read(labels.join("Old.png")).unwrap()).0,
+        size
+    );
+    assert!(
+        !labels.join("Bare.png").exists(),
+        "no art, so written by hand"
+    );
+    assert_eq!(
+        std::fs::read(labels.join("PortMaster.png")).unwrap(),
+        ports::PORTMASTER_LABEL,
+        "PortMaster keeps its own"
+    );
+
+    // A label the owner put on stays.
+    std::fs::write(labels.join("Alex vs Bus.png"), png_of(4, 4, [1, 2, 3])).unwrap();
+    ports::write_labels(root);
+    assert_eq!(
+        std::fs::read(labels.join("Alex vs Bus.png")).unwrap(),
+        png_of(4, 4, [1, 2, 3])
+    );
+}
+
+#[test]
+fn a_ports_art_is_cropped_to_its_floppys_label() {
+    let d = TempDir::new().unwrap();
+    let root = d.path();
+    // A screenshot of 4:3 with a red band along the top, which a label of
+    // 235 by 160 crops off.
+    let (w, h) = (64u32, 48u32);
+    let mut rgb = Vec::new();
+    for y in 0..h {
+        for _ in 0..w {
+            rgb.extend(if y < 2 { [250, 0, 0] } else { [0, 0, 250] });
+        }
+    }
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, w, h);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&rgb)
+            .unwrap();
+    }
+    slot::root::ensure(root);
+    install_port(root, "Abbaye.sh", "abbaye", Some(&png));
+    std::fs::write(root.join("Games/GBA/Emerald.gba"), [0u8; 512]).unwrap();
+    common::clocked(root);
+    let a = App::boot(root);
+    let cart = a
+        .carts()
+        .find(|c| c.stem == "Abbaye")
+        .expect("the port is on the shelf")
+        .clone();
+    assert!(cart.label.is_some(), "it wears its screenshot");
+    let art = slot::label_cache::label_art(root, &cart).expect("art on its label");
+    let (lw, lh) = (slot_ui::FLOPPY_LABEL_W, slot_ui::FLOPPY_LABEL_H);
+    assert_eq!(slot_ui::label_size(&cart), (lw, lh));
+    assert_eq!(art.len(), (lw * lh * 4) as usize);
+    let top = &art[(lw / 2 * 4) as usize..][..3];
+    assert!(
+        top[2] > 200 && top[0] < 40,
+        "the band is cropped off: {top:?}"
+    );
+
+    install_port(root, "Bare.sh", "bare", None);
+    let a = App::boot(root);
+    let bare = a.carts().find(|c| c.stem == "Bare").expect("on the shelf");
+    assert_eq!(bare.label, None, "written on by hand");
 }
