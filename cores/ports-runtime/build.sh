@@ -52,12 +52,18 @@ libopenal1=1:1.19.1-2build3
 libsndio7.0=1.8.1-1.1
 libbsd0=0.11.5-1
 libmd0=1.0.4-1build1
-libmpg123-0=1.29.3-1ubuntu0.1"
+libmpg123-0=1.29.3-1ubuntu0.1
+libjpeg-turbo8=2.1.2-0ubuntu1
+libsndfile1=1.0.31-2ubuntu0.3
+libflac8=1.3.3-2ubuntu0.2
+libopus0=1.3.1-0.1build2"
 # PortMaster's LÖVE runtime (love_11.5, which LÖVE ports and PortMaster's
 # own splash run on) brings its own LÖVE but wants OpenAL and mpg123 of the
-# system; OpenAL links sndio, which links libbsd and libmd.
+# system; OpenAL links sndio, which links libbsd and libmd. Ports that bring
+# SDL 1.2's image and mixer want JPEG and sndfile (FLAC, Opus) of the system.
 LIBS="libogg.so.0 libvorbis.so.0 libvorbisfile.so.3 libvorbisenc.so.2 libsamplerate.so.0
-libopenal.so.1 libsndio.so.7 libbsd.so.0 libmd.so.0 libmpg123.so.0"
+libopenal.so.1 libsndio.so.7 libbsd.so.0 libmd.so.0 libmpg123.so.0
+libjpeg.so.8 libsndfile.so.1 libFLAC.so.8 libopus.so.0"
 # Python for PortMaster's app, also Ubuntu 22.04's: the newest in
 # jammy-updates when built, as it talks to the internet. VERSION says which.
 # Its modules link BaseOS's own OpenSSL, libffi, zlib, expat, bz2, lzma and
