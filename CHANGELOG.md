@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [1.16.0.12]
+
+- When a port can't start, slot tells you why on its loading screen. A port that explains itself, as Mina the Hollower does when its game files are missing, shows its own message there. One that just stops, because it crashed or misses something, shows the last thing it said before it went back to the shelf.
+- A floppy goes in and out of the slot as quickly as a cart does, catching on the lip on its way in like every other cart.
+
 ## [1.16.0.11]
 
 - The drive head that writes a floppy, while slot gets what ports need, looks like a real one now: a steel arm with its copper cable, ending in the head.
