@@ -53,7 +53,7 @@ pub fn installed(root: &Path) -> bool {
 /// one still runs ports, but lacks what newer slots need of it: the
 /// PortMaster cart gets the runtime again first. Raise it with `GENERATION`
 /// in `cores/ports-runtime/build.sh`.
-pub const RUNTIME_GENERATION: u32 = 3;
+pub const RUNTIME_GENERATION: u32 = 4;
 
 /// The generation of the runtime on the card, from the first line of its
 /// `VERSION`: "slot ports runtime 2". The first runtime said none, and is 1.

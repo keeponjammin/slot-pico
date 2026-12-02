@@ -104,7 +104,7 @@ PYTHON_UNUSED="ensurepip idlelib lib2to3 pydoc_data tkinter turtledemo turtle.py
 # The runtime's generation: slot asks for at least the one it was made
 # with, and gets the runtime again when the card has an older one. Raise it
 # whenever slot needs something a runtime on a card may not have.
-GENERATION=3
+GENERATION=4
 
 # fetch URL SHA256 NAME: a download in $cache, checked.
 fetch() {
@@ -145,7 +145,7 @@ tar -xzOf "$mixer" "SDL2_mixer-$SDL2_MIXER_VERSION/LICENSE.txt" > "$stage/licens
 # libpulse-simple
 "${cross}gcc" -shared -fPIC -O2 -s -Wall -o "$stage/lib/libpulse-simple.so.0" \
 	-Wl,-soname,libpulse-simple.so.0 -Wl,--version-script,"$here/pulse.map" "$here/pulse_simple.c"
-# libpulse and libGLESv1_CM.so, which empty.c says why
+# libpulse, libGLESv1_CM.so and libSDL2.so, which empty.c says why
 printf 'PULSE_0 { local: *; };\n' > "$work/pulse0.map"
 "${cross}gcc" -shared -fPIC -O2 -s -Wall -o "$stage/lib/libpulse.so.0" \
 	-Wl,-soname,libpulse.so.0 -Wl,--version-script,"$work/pulse0.map" "$here/empty.c"
@@ -153,6 +153,8 @@ mkdir -p "$work/gles"
 "${cross}gcc" -shared -fPIC -s -o "$work/gles/libGLESv1_CM.so.1" -Wl,-soname,libGLESv1_CM.so.1 "$here/empty.c"
 "${cross}gcc" -shared -fPIC -s -o "$stage/lib/libGLESv1_CM.so" -Wl,-soname,libGLESv1_CM.so \
 	"$here/empty.c" -Wl,--no-as-needed "$work/gles/libGLESv1_CM.so.1"
+"${cross}gcc" -shared -fPIC -s -o "$stage/lib/libSDL2.so" -Wl,-soname,libSDL2.so \
+	"$here/empty.c" -Wl,--no-as-needed "$stage/lib/libSDL2-2.0.so.0"
 
 # Ubuntu's packages, pinned but for Python's
 [ -n "$(ls /var/lib/apt/lists/*jammy*arm64* 2>/dev/null)" ] || apt-get update -qq
