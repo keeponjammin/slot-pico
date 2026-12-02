@@ -15,9 +15,14 @@ concurrency:
 jobs:
   clippy:
     name: clippy, host, device and RG DS+
-    runs-on: macos-latest
+    # Linux, as the device is: the macOS-only render tests are left out
+    # there, and the fork's macOS runs kept waiting for a runner.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install ALSA and udev headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
 
       - name: Install Task
         run: |
