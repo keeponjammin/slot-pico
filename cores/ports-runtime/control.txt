@@ -46,7 +46,7 @@ get_controls() {
 }
 
 source "$controlfolder/device_info.txt"
-# device_info.txt knows no slot and says Unknown: ports then source
+# device_info.txt knows no slot and says "Base OS": ports then source
 # mod_slot.txt, after this file.
 export CFW_NAME="slot"
 # BaseOS has no getconf, so device_info.txt finds no glibc, and PortMaster
@@ -55,6 +55,38 @@ if [ "$CFW_GLIBC" = "Unknown" ]; then
   CFW_GLIBC="$(/lib/ld-linux-aarch64.so.1 --version 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.?$' | tr -d '.')"
   export CFW_GLIBC="${CFW_GLIBC:-Unknown}"
 fi
+# device_info.txt counts sticks the pad does not have.
+export ANALOG_STICKS="${SLOT_ANALOG_STICKS:-0}"
+slot_caps=""
+for cap in $DEVICE_CAPABILITIES; do
+  case "$cap" in
+    analog_[0-9]) [ "${cap#analog_}" -le "$ANALOG_STICKS" ] || continue ;;
+  esac
+  slot_caps="$slot_caps $cap"
+done
+export DEVICE_CAPABILITIES="${slot_caps# }"
+unset slot_caps cap
+
+# Older port scripts source device_info.txt again after this file (Apotris),
+# which undoes the above: it reads back what it cached in $CACHED_ENV on its
+# first run. Make that cache say what slot says.
+slot_cache_device_info() {
+  [ -n "$CACHED_ENV" ] && [ -f "$CACHED_ENV" ] || return 0
+  local line out="" changed=0
+  while IFS= read -r line; do
+    local was="$line"
+    case "$line" in
+      CFW_NAME=*) line="CFW_NAME=\"$CFW_NAME\"" ;;
+      CFW_GLIBC=*) line="CFW_GLIBC=\"$CFW_GLIBC\"" ;;
+      ANALOG_STICKS=*) line="ANALOG_STICKS=\"$ANALOG_STICKS\"" ;;
+      DEVICE_CAPABILITIES=*) line="DEVICE_CAPABILITIES=\"$DEVICE_CAPABILITIES\"" ;;
+    esac
+    [ "$line" = "$was" ] || changed=1
+    out="$out$line"$'\n'
+  done < "$CACHED_ENV"
+  [ "$changed" = 0 ] || printf '%s' "$out" > "$CACHED_ENV"
+}
+slot_cache_device_info
 source "$controlfolder/funcs.txt"
 
 export GPTOKEYB2="$ESUDO env LD_PRELOAD=$controlfolder/libinterpose.${DEVICE_ARCH}.so $controlfolder/gptokeyb2 $ESUDOKILL2"
