@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Apotris no longer crashes right after its title screen. Ports whose sound goes through SoLoud start without sound under slot and could crash; they now play with sound. Open the PortMaster floppy once to get the fix.
+
 ## [1.16.0.9]
 
 - Ports: games from [PortMaster](https://portmaster.games), such as Doom, Half-Life, OpenTTD and many LÖVE games, now play on slot. They have a Ports shelf of their own and come as 3.5" floppy disks. The first time you play one, slot downloads what ports need to run, under 40 MB, over Wi-Fi.
