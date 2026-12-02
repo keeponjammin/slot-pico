@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-- Apotris no longer crashes right after its title screen. Ports whose sound goes through SoLoud start without sound under slot and could crash; they now play with sound. Open the PortMaster floppy once to get the fix.
+## [1.16.0.10]
+
+- Ports wear their own art on their floppy's label: the cover or screenshot that came with them from PortMaster. Cart Studio's label printer offers that art too, and your newest screenshot of the port, so you can always go back to it.
+- When slot gets what ports need to run, the floppy opens and you watch a drive write it: the disk spins and the head steps in, track by track, and checks its work on the way back out. Then the floppy goes in and the port starts by itself, without pressing A again. B puts it back on the shelf while the download carries on.
+- Apotris no longer crashes right after its title screen. Ports whose sound goes through SoLoud started without sound under slot and could crash; they now play with sound. Open the PortMaster floppy once to get the fix.
+- Older ports that check which handheld they run on now see slot, and its controls, instead of the bare system underneath.
 
 ## [1.16.0.9]
 
