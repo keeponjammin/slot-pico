@@ -11330,6 +11330,18 @@ impl App {
         self.seated_outside && self.seated_cart().is_some()
     }
 
+    /// Whether a cart slot hands to a program of its own is in the slot with
+    /// the screen still off: the frame that program powers off into when it
+    /// leaves, and slot ejects the cart from.
+    pub fn seated_dark(&self) -> bool {
+        self.seated_outside()
+            && self.screen <= 0.0
+            && matches!(
+                self.phase,
+                Phase::Inserting { t, resumed: false, .. } if (SEATED_AT..INSERT_S).contains(&t)
+            )
+    }
+
     /// Whether the cart at `at` can be handed to the program it runs in, checked before it is
     /// inserted so a cart that cannot run is refused on the shelf, not after its animation.
     fn can_hand_off(&self, at: usize) -> bool {

@@ -484,6 +484,7 @@ mod runner {
     use super::*;
     use crate::input::evdev::{decode, Hat, Keymap, EVENT_BYTES, EV_SW, SW_LID};
     use crate::pico8_hud::{output_volume, Levels};
+    use crate::pico8_menu::{power_off, Still};
 
     const DEV: &str = "/dev/input";
     const SYS: &str = "/sys/class/input";
@@ -496,7 +497,10 @@ mod runner {
 
     /// Plays the port `script` and returns once it has quit, with the line
     /// out and the display engine as they were. False when it did not start.
-    pub fn play(root: &Path, script: &Path) -> bool {
+    /// `seated` is the frame slot showed with the floppy in the slot and the
+    /// screen still off: leaving the port powers off into it, as leaving a
+    /// game does, and slot ejects the floppy from it.
+    pub fn play(root: &Path, script: &Path, seated: Option<Still>) -> bool {
         if !installed(root) {
             eprintln!("slot: ports: no runtime in {}", runtime_dir(root).display());
             return false;
@@ -546,7 +550,7 @@ mod runner {
             }
         };
         let pgid = child.id() as libc::pid_t;
-        let status = watch(
+        let (status, powered_off) = watch(
             &mut child,
             pgid,
             keymap,
@@ -555,6 +559,7 @@ mod runner {
             &mut state,
             &screen,
             &sound,
+            seated.as_ref(),
         );
         // gptokeyb and whatever else the script left running go with it.
         signal(pgid, libc::SIGCONT);
@@ -562,6 +567,15 @@ mod runner {
         std::thread::sleep(Duration::from_millis(100));
         signal(pgid, libc::SIGKILL);
         eprintln!("slot: ports: exited {status}");
+        if let Some(s) = &seated {
+            match (powered_off, Still::take()) {
+                // Already powered off into the seated floppy: put it back
+                // over anything the port drew on its way out.
+                (true, _) | (false, None) => s.show(),
+                // The port quit by itself: power its last frame off now.
+                (false, Some(game)) => power_off(&game, s),
+            }
+        }
         screen.restore();
         sound.restore();
         platform.set_backlight(state.brightness + 1);
@@ -615,7 +629,9 @@ mod runner {
         state: &mut SlotState,
         screen: &Screen,
         sound: &Sound,
-    ) -> i32 {
+        seated: Option<&Still>,
+    ) -> (i32, bool) {
+        let mut powered_off = false;
         let nodes: Vec<PathBuf> = keymap.pick_devices(Path::new(DEV), Path::new(SYS));
         let files: Vec<File> = nodes.iter().filter_map(|n| File::open(n).ok()).collect();
         for f in &files {
@@ -644,7 +660,7 @@ mod runner {
         let mut buf = [0u8; EVENT_BYTES * 16];
         loop {
             if let Ok(Some(status)) = child.try_wait() {
-                return status.code().unwrap_or(-1);
+                return (status.code().unwrap_or(-1), powered_off);
             }
             if let Some(at) = quitting {
                 if at.elapsed() > QUIT_GRACE {
@@ -708,6 +724,17 @@ mod runner {
             for action in actions {
                 if action == Action::Eject {
                     eprintln!("slot: ports: back to slot");
+                    // Stopped, so its last frame stays put while it powers
+                    // off into the seated floppy, as a game's does.
+                    if let Some(s) = seated {
+                        signal(pgid, libc::SIGSTOP);
+                        match Still::take() {
+                            Some(game) => power_off(&game, s),
+                            None => s.show(),
+                        }
+                        powered_off = true;
+                        signal(pgid, libc::SIGCONT);
+                    }
                     signal(pgid, libc::SIGTERM);
                     quitting = Some(Instant::now());
                     break;
