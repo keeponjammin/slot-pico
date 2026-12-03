@@ -1330,20 +1330,83 @@ mod runner {
     /// How long PortMaster waits for the network slot holds for it: about
     /// as long as joining a saved network and getting a lease take.
     const ONLINE_WAIT: Duration = Duration::from_secs(15);
+    /// A wait shorter than this goes unsaid.
+    const ONLINE_QUIET: Duration = Duration::from_millis(500);
+    const JOINING: &str = "Joining Wi-Fi for PortMaster. B starts it offline.";
 
     /// PortMaster looks for the network once, as it starts, and stays
     /// offline if it is not there yet: wait for it, while the seated cart
-    /// is on screen, unless slot has no network to join.
+    /// is on screen, unless slot has no network to join. A wait that goes
+    /// on says so over the cart, and B ends it.
     fn wait_online(root: &Path) {
         let state = slot_store::read_slot_state(root);
         if state.wifi_off || !crate::update::wifi_conf(root) {
             return;
         }
         let began = Instant::now();
-        match crate::wifi::wait_online(ONLINE_WAIT) {
-            Ok(()) => eprintln!("slot: ports: online after {:?}", began.elapsed()),
-            Err(e) => eprintln!("slot: ports: PortMaster starts offline: {e:?}"),
+        let keymap = Keymap::of_system();
+        let files: Vec<File> = keymap
+            .pick_devices(Path::new(DEV), Path::new(SYS))
+            .iter()
+            .filter_map(|n| File::open(n).ok())
+            .collect();
+        for f in &files {
+            set_nonblocking(f);
         }
+        let mut under: Option<Option<Still>> = None;
+        let how = loop {
+            if crate::wifi::online() {
+                break "online";
+            }
+            let waited = began.elapsed();
+            if waited >= ONLINE_WAIT {
+                break "starting PortMaster offline, no network yet";
+            }
+            if waited >= ONLINE_QUIET && under.is_none() {
+                let still = Still::take();
+                if let Some(s) = &still {
+                    s.drawn(|rows, stride, w, h| {
+                        crate::boot_screen::message_into(rows, stride, w, h, JOINING)
+                    })
+                    .show();
+                }
+                under = Some(still);
+            }
+            if pressed(&files, keymap, Btn::B) {
+                break "starting PortMaster offline, as B asked";
+            }
+        };
+        if let Some(Some(s)) = &under {
+            s.show();
+        }
+        eprintln!("slot: ports: {how} after {:?}", began.elapsed());
+    }
+
+    /// Whether `btn` went down on any of `files` within the next 50 ms.
+    fn pressed(files: &[File], keymap: Keymap, btn: Btn) -> bool {
+        let mut fds: Vec<libc::pollfd> = files
+            .iter()
+            .map(|f| libc::pollfd {
+                fd: f.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 50) };
+        if ready <= 0 {
+            return false;
+        }
+        let mut buf = [0u8; EVENT_BYTES * 16];
+        fds.iter()
+            .zip(files)
+            .filter(|(fd, _)| fd.revents & libc::POLLIN != 0)
+            .any(|(_, mut file)| match file.read(&mut buf) {
+                Ok(read) => buf[..read]
+                    .chunks_exact(EVENT_BYTES)
+                    .filter_map(decode)
+                    .any(|ev| keymap.to_raw(ev) == Some(RawEvent::Down(btn))),
+                Err(_) => false,
+            })
     }
 
     /// Where a port's output goes: `Logs/ports.log`, last game only.
