@@ -194,3 +194,41 @@ function _draw() cls(1) end
     let saved = slot::pico8::home_dir(d.path()).join("cdata/slot_fake08_test.p8d.txt");
     assert!(saved.exists(), "no cart data at {}", saved.display());
 }
+
+/// A 30 fps cart (`_update`) that counts its btnp(4) presses, and shows the count as its colour.
+const TAP_COUNTING_CART: &str = "pico-8 cartridge // http://www.pico-8.com
+version 41
+__lua__
+n=0
+function _update() if btnp(4) then n+=1 end end
+function _draw() cls(n%16) end
+";
+
+#[test]
+fn a_30fps_cart_sees_every_tap_whichever_frame_it_lands_on() {
+    let _g = common::core_lock();
+    let d = tempfile::tempdir().unwrap();
+    let Some(mut core) = open(d.path()) else {
+        return;
+    };
+    let rom = d.path().join("taps.p8");
+    std::fs::write(&rom, TAP_COUNTING_CART).unwrap();
+    core.load(&rom).unwrap();
+    run(core.as_mut(), 4);
+    // A 30 fps cart reads its buttons on every other frame. Press O for 3 frames (50 ms)
+    // starting on frames of both parities: each press has to count once.
+    let taps = 6;
+    for tap in 0..taps {
+        run(core.as_mut(), 3 + tap % 2);
+        for _ in 0..3 {
+            core.run_frame(ButtonMask(ButtonMask::B));
+            let _ = core.take_audio();
+        }
+    }
+    run(core.as_mut(), 4);
+    let got = centre(core.as_ref());
+    assert!(
+        close_to(got, pico_colour(taps)),
+        "the cart counted {got:?}, not PICO-8's colour {taps} for {taps} taps"
+    );
+}
