@@ -1858,3 +1858,69 @@ fn unpacked_binaries_run_as_themselves() {
     pico8::unpack(d.path()).unwrap().unwrap();
     assert!(pico8::runs_directly(&binary));
 }
+
+#[test]
+fn the_bbs_is_asked_within_the_time_given_and_never_again_for_a_missing_cart() {
+    use std::time::Duration;
+    let d = TempDir::new().unwrap();
+    let budget = pico8::BbsBudget::new(d.path(), Duration::from_secs(60));
+    let mut asked = Vec::new();
+    let mut ask = |name: &str, answer: fn() -> pico8::Fetched| {
+        budget.ask(name, |left| {
+            assert!(left <= Duration::from_secs(60));
+            asked.push(name.to_string());
+            answer()
+        })
+    };
+    let missing = || pico8::Fetched::Missing;
+    assert!(matches!(ask("gone-0", missing), pico8::Fetched::Missing));
+    assert!(matches!(ask("gone-0", || panic!("asked twice")), pico8::Fetched::Missing));
+    assert!(matches!(ask("busy-0", || pico8::Fetched::Offline), pico8::Fetched::Offline));
+    assert!(matches!(ask("here-0", || pico8::Fetched::Cart(vec![1])), pico8::Fetched::Cart(_)));
+    assert_eq!(asked, ["gone-0", "busy-0", "here-0"]);
+    budget.save();
+
+    // Remembered the next time Splore closes; only what the BBS said it
+    // does not have.
+    let next = pico8::BbsBudget::new(d.path(), Duration::from_secs(60));
+    assert!(matches!(
+        next.ask("gone-0", |_| panic!("asked again")),
+        pico8::Fetched::Missing
+    ));
+    assert!(matches!(
+        next.ask("busy-0", |_| pico8::Fetched::Offline),
+        pico8::Fetched::Offline
+    ));
+
+    // Out of time: nothing more is asked, and the shelf takes it as offline.
+    let spent = pico8::BbsBudget::new(d.path(), Duration::ZERO);
+    favourites(d.path(), FAVOURITES);
+    let added = pico8::shelve_favourites(d.path(), |id| {
+        spent.ask(id, |_| panic!("asked the BBS out of time"))
+    });
+    assert_eq!(added, 0);
+}
+
+#[test]
+fn a_bbs_that_is_down_is_not_taken_for_a_missing_cart() {
+    assert!(matches!(pico8::status_fetched(404), pico8::Fetched::Missing));
+    assert!(matches!(pico8::status_fetched(410), pico8::Fetched::Missing));
+    assert!(matches!(pico8::status_fetched(429), pico8::Fetched::Offline));
+    assert!(matches!(pico8::status_fetched(503), pico8::Fetched::Offline));
+}
+
+#[test]
+fn only_the_first_download_waits_for_the_network() {
+    use std::time::Duration;
+    let d = TempDir::new().unwrap();
+    let file = d.path().join("network-wait");
+    assert_eq!(pico8::take_network_wait(None), Duration::ZERO);
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::ZERO);
+    pico8::give_network_wait(&file, Duration::from_secs(20)).unwrap();
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::from_secs(20));
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::ZERO);
+    pico8::give_network_wait(&file, Duration::ZERO).unwrap();
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::ZERO);
+    std::fs::write(&file, "9999\n").unwrap();
+    assert!(pico8::take_network_wait(Some(&file)) <= Duration::from_secs(20));
+}

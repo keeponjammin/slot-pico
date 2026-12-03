@@ -447,33 +447,130 @@ pub fn shelve_favourites(root: &Path, mut fetch: impl FnMut(&str) -> Fetched) ->
     added
 }
 
-/// Asks the BBS for a cart.
-pub fn fetch_bbs(agent: &ureq::Agent, id: &str) -> Fetched {
+/// Asks the BBS for a cart, waiting at most `within` for all of it.
+pub fn fetch_bbs(agent: &ureq::Agent, id: &str, within: std::time::Duration) -> Fetched {
     let Some(url) = bbs_url(id) else {
         return Fetched::Missing;
     };
-    fetch_url(agent, &url, BBS_CART_LIMIT)
+    fetch_url(agent, &url, BBS_CART_LIMIT, within)
 }
 
 /// Asks the BBS which cart a name stands for now, as PICO-8 does for
 /// `load("#name")`: its answer has the cart's id, revision and all, on a
 /// `lid:` line.
-pub fn fetch_bbs_info(agent: &ureq::Agent, name: &str) -> Fetched {
+pub fn fetch_bbs_info(agent: &ureq::Agent, name: &str, within: std::time::Duration) -> Fetched {
     if !is_bbs_id(name) {
         return Fetched::Missing;
     }
     let url = format!("https://www.lexaloffle.com/bbs/cpost_lister3.php?nfo=1&lid={name}");
-    fetch_url(agent, &url, BBS_INFO_LIMIT)
+    fetch_url(agent, &url, BBS_INFO_LIMIT, within)
 }
 
 /// The BBS's answer about a cart is a few short lines.
 const BBS_INFO_LIMIT: u64 = 4 << 10;
 
-fn fetch_url(agent: &ureq::Agent, url: &str, limit: u64) -> Fetched {
-    let response = match agent.get(url).call() {
+/// What an HTTP error status means for the cart asked for: gone for good, or
+/// a BBS that is not answering just now.
+pub fn status_fetched(code: u16) -> Fetched {
+    match code {
+        408 | 429 | 500.. => Fetched::Offline,
+        _ => Fetched::Missing,
+    }
+}
+
+/// Where slot keeps the names the BBS said it does not have, so they are not
+/// asked for again every time Splore closes.
+const NOT_ON_BBS: &str = "Config/pico8_not_on_bbs.txt";
+/// How many such names slot keeps, the latest.
+const NOT_ON_BBS_MAX: usize = 256;
+
+/// Limits what slot asks the BBS for after Splore, while the owner waits for
+/// the shelf: nothing once `total` has passed, and nothing the BBS has said,
+/// this time or before, that it does not have. What is left goes on the
+/// next time Splore closes.
+pub struct BbsBudget {
+    until: std::time::Instant,
+    record: PathBuf,
+    missing: std::cell::RefCell<Vec<String>>,
+    changed: std::cell::Cell<bool>,
+    spent: std::cell::Cell<bool>,
+}
+
+impl BbsBudget {
+    pub fn new(root: &Path, total: std::time::Duration) -> BbsBudget {
+        let record = root.join(NOT_ON_BBS);
+        let missing = std::fs::read_to_string(&record)
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|l| is_bbs_id(l))
+            .map(str::to_string)
+            .collect();
+        BbsBudget {
+            until: std::time::Instant::now() + total,
+            record,
+            missing: std::cell::RefCell::new(missing),
+            changed: std::cell::Cell::new(false),
+            // With no time at all there is nothing to say about running out.
+            spent: std::cell::Cell::new(total.is_zero()),
+        }
+    }
+
+    /// Asks `fetch` about `name`, giving it the time left, unless the BBS
+    /// is known not to have it or the time is up.
+    pub fn ask(&self, name: &str, fetch: impl FnOnce(std::time::Duration) -> Fetched) -> Fetched {
+        if self.missing.borrow().iter().any(|m| m == name) {
+            return Fetched::Missing;
+        }
+        let left = self.until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            if !self.spent.replace(true) {
+                eprintln!("slot: pico8: out of time for the BBS, the rest next time");
+            }
+            return Fetched::Offline;
+        }
+        let fetched = fetch(left);
+        if let Fetched::Missing = fetched {
+            let mut missing = self.missing.borrow_mut();
+            missing.push(name.to_string());
+            let over = missing.len().saturating_sub(NOT_ON_BBS_MAX);
+            missing.drain(..over);
+            self.changed.set(true);
+        }
+        fetched
+    }
+
+    /// Keeps the names the BBS does not have for the next time.
+    pub fn save(&self) {
+        if !self.changed.get() {
+            return;
+        }
+        let text: String = self.missing.borrow().iter().map(|m| format!("{m}\n")).collect();
+        if let Some(dir) = self.record.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = slot_store::atomic_write(&self.record, text.as_bytes()) {
+            eprintln!("slot: pico8: {}: {e}", self.record.display());
+        }
+    }
+}
+
+fn fetch_url(agent: &ureq::Agent, url: &str, limit: u64, within: std::time::Duration) -> Fetched {
+    // Over HTTPS all the way: a redirect to plain HTTP is not followed.
+    let request = agent
+        .get(url)
+        .config()
+        .https_only(true)
+        .timeout_global(Some(within))
+        .build();
+    let response = match request.call() {
         Ok(r) => r,
         Err(ureq::Error::StatusCode(code)) => {
             eprintln!("slot: pico8: {url}: {code}");
+            return status_fetched(code);
+        }
+        Err(ureq::Error::RequireHttpsOnly(to)) => {
+            eprintln!("slot: pico8: {url}: sent on to {to}, not followed");
             return Fetched::Missing;
         }
         Err(e) => {
@@ -559,12 +656,17 @@ pub fn wget(args: &[String]) -> i32 {
         return 1;
     };
     // Splore asks for carts the moment it opens, while the Wi-Fi slot just
-    // started is still getting an address: wait for it rather than fail.
-    if !resolves(&job.url, WGET_NETWORK_WAIT) {
+    // started is still getting an address: the first download waits for it
+    // rather than fail. The rest, and all of them with no network coming,
+    // only look once.
+    let file = std::env::var_os(WGET_WAIT_ENV).map(PathBuf::from);
+    if !resolves(&job.url, take_network_wait(file.as_deref())) {
         eprintln!("slot: wget: {}: no network", job.url);
         return 4;
     }
     let agent = crate::update::agent(WGET_TIMEOUT);
+    // What is asked for over HTTPS is not sent on over plain HTTP.
+    let https = job.url.starts_with("https://");
     let reply = match &job.post {
         Some(file) => {
             let Ok(body) = std::fs::read(file) else {
@@ -573,15 +675,22 @@ pub fn wget(args: &[String]) -> i32 {
             };
             agent
                 .post(&job.url)
+                .config()
+                .https_only(https)
+                .build()
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .send(&body[..])
         }
-        None => agent.get(&job.url).call(),
+        None => agent.get(&job.url).config().https_only(https).build().call(),
     };
     let reply = match reply {
         Ok(r) => r,
         Err(ureq::Error::StatusCode(code)) => {
             eprintln!("slot: wget: {}: {code}", job.url);
+            return 8;
+        }
+        Err(ureq::Error::RequireHttpsOnly(to)) => {
+            eprintln!("slot: wget: {}: sent on to {to}, not followed", job.url);
             return 8;
         }
         Err(e) => {
@@ -614,8 +723,34 @@ pub fn wget(args: &[String]) -> i32 {
 }
 
 const WGET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// How long a download waits for the network to come up.
+/// How long the first download waits for the network to come up.
 const WGET_NETWORK_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// Where `wget` finds how long it may wait for the network: a file beside
+/// the script, which the first download empties for the ones after.
+pub const WGET_WAIT_ENV: &str = "SLOT_WGET_WAIT";
+const WGET_WAIT_FILE: &str = "network-wait";
+
+/// Leaves `wait` in `file` for the first download of this PICO-8.
+pub fn give_network_wait(file: &Path, wait: std::time::Duration) -> std::io::Result<()> {
+    std::fs::write(file, format!("{}\n", wait.as_secs()))
+}
+
+/// How long this download may wait for the network: what `file` was given,
+/// once; nothing after that, nor without one.
+pub fn take_network_wait(file: Option<&Path>) -> std::time::Duration {
+    let Some(file) = file else {
+        return std::time::Duration::ZERO;
+    };
+    let secs = std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(WGET_NETWORK_WAIT.as_secs());
+    if secs > 0 {
+        let _ = std::fs::write(file, "0\n");
+    }
+    std::time::Duration::from_secs(secs)
+}
 
 /// Whether the host in `url` can be looked up, trying again until `wait`
 /// has passed.
@@ -1953,12 +2088,17 @@ mod runner {
         if let Some(s) = &shared {
             command.env(HUD_ENV, s.path());
         }
-        match put_wget(root, run) {
+        let wget_dir = match put_wget(root, run) {
             Ok(dir) => {
                 command.env("PATH", path_with(&dir, std::env::var_os("PATH").as_deref()));
+                command.env(WGET_WAIT_ENV, dir.join(WGET_WAIT_FILE));
+                Some(dir)
             }
-            Err(e) => eprintln!("slot: pico8: no wget for Splore: {e}"),
-        }
+            Err(e) => {
+                eprintln!("slot: pico8: no wget for Splore: {e}");
+                None
+            }
+        };
         // The cart seated in the slot, the screen off: leaving PICO-8 powers
         // off into it, and slot ejects the cart from it, so there is no black
         // between them, nor the boot screen slot handed over on.
@@ -1972,8 +2112,19 @@ mod runner {
         }
         let wifi = match launch {
             Launch::Splore => Wifi::up(root, run),
-            Launch::Cart(_) => Wifi::Untouched,
+            Launch::Cart(_) => Wifi::as_it_is(run),
         };
+        // The first download waits for the network slot just started; with
+        // none coming, no download waits at all.
+        if let Some(dir) = &wget_dir {
+            let wait = match wifi {
+                Wifi::Off => Duration::ZERO,
+                Wifi::AlreadyUp | Wifi::Started => WGET_NETWORK_WAIT,
+            };
+            if let Err(e) = give_network_wait(&dir.join(WGET_WAIT_FILE), wait) {
+                eprintln!("slot: pico8: {}: {e}", dir.display());
+            }
+        }
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -2016,8 +2167,17 @@ mod runner {
         // still up for the ones Splore never downloaded. slot scans the
         // shelf again once it has the device back.
         if *launch == Launch::Splore {
+            // The owner waits for the shelf meanwhile: the BBS gets
+            // `BBS_BUDGET` in all, and none without a network to reach it.
+            let total = match wifi {
+                Wifi::Off => Duration::ZERO,
+                Wifi::AlreadyUp | Wifi::Started => BBS_BUDGET,
+            };
+            let budget = BbsBudget::new(root, total);
             let agent = crate::update::agent(BBS_TIMEOUT);
-            let added = shelve_favourites(root, |id| fetch_bbs(&agent, id));
+            let added = shelve_favourites(root, |id| {
+                budget.ask(id, |left| fetch_bbs(&agent, id, left.min(BBS_TIMEOUT)))
+            });
             if added > 0 {
                 eprintln!("slot: pico8: {added} favourite(s) put on the shelf");
             }
@@ -2025,12 +2185,17 @@ mod runner {
             // on from the shelf, where there is no network.
             let loaded = fetch_loaded_carts(
                 root,
-                |name| fetch_bbs_info(&agent, name),
-                |id| fetch_bbs(&agent, id),
+                |name| {
+                    budget.ask(name, |left| {
+                        fetch_bbs_info(&agent, name, left.min(BBS_TIMEOUT))
+                    })
+                },
+                |id| budget.ask(id, |left| fetch_bbs(&agent, id, left.min(BBS_TIMEOUT))),
             );
             if loaded > 0 {
                 eprintln!("slot: pico8: {loaded} cart(s) the shelf's games load fetched");
             }
+            budget.save();
         }
         wifi.down(root);
         true
@@ -2048,6 +2213,10 @@ mod runner {
         Ok(dir)
     }
 
+    /// How long slot spends on the BBS after Splore, all told, before it
+    /// gives the owner the shelf; what is left waits for the next time.
+    const BBS_BUDGET: Duration = Duration::from_secs(20);
+
     const UDHCPC: &str = "/sbin/udhcpc";
     const DHCP_PID: &str = "/run/udhcpc.wlan0.pid";
 
@@ -2055,15 +2224,29 @@ mod runner {
     /// on screens that use it. It joins the networks saved in slot's Wi-Fi
     /// settings and leaves again after, unless slot already had it up.
     enum Wifi {
-        Untouched,
+        /// No network: none saved, or it would not start.
+        Off,
+        /// slot had it up already, and leaves it so.
+        AlreadyUp,
         Started,
     }
 
     impl Wifi {
+        /// The network as slot left it, for a cart played from the shelf.
+        fn as_it_is(run: &Path) -> Wifi {
+            match run.join("slotwifi.on").exists() {
+                true => Wifi::AlreadyUp,
+                false => Wifi::Off,
+            }
+        }
+
         fn up(root: &Path, run: &Path) -> Wifi {
             let conf = root.join("Config/wifi.conf");
-            if !conf.is_file() || run.join("slotwifi.on").exists() {
-                return Wifi::Untouched;
+            if run.join("slotwifi.on").exists() {
+                return Wifi::AlreadyUp;
+            }
+            if !conf.is_file() {
+                return Wifi::Off;
             }
             let started = Command::new("/bin/sh")
                 .arg(root.join("System/slotlink.sh"))
@@ -2073,7 +2256,7 @@ mod runner {
                 .is_ok_and(|s| s.success());
             if !started {
                 eprintln!("slot: pico8: wifi did not start, Splore will be offline");
-                return Wifi::Untouched;
+                return Wifi::Off;
             }
             // udhcpc forks itself away once it has a lease or gives up on
             // the first try; PICO-8 starts meanwhile and Splore retries.
