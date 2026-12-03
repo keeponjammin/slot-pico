@@ -40,7 +40,7 @@ jobs:
           status=0
           cargo test --no-fail-fast -p slot \
             --test app --test boot_screen --test core_options --test core_picker --test fake08 \
-            --test fork_app \
+            --test fork_app --test fork_quick_menu \
             --test header_index_boot --test in_game_menu --test pico8 --test pico8_core --test pico8_hud \
             --test pico8_menu --test ports --test scale --test server_carts --test studio_faces \
             --test studio_print --test studio_state --test studio_view --test update || status=1
