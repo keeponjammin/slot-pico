@@ -98,6 +98,7 @@ struct hud {
 #define SCREEN_SIDE 128
 #define SCREEN_AT (HUD_HEADER + HUD_MAX_W * HUD_MAX_H * 4)
 #define SCREEN_BYTES (SCREEN_SIDE * SCREEN_SIDE * 4)
+#define STRIP_MAX ((size_t)HUD_MAX_W * HUD_MAX_H * 4)
 
 #define SHADER_OFF 0u
 #define SHADER_CRT 1u
@@ -108,8 +109,12 @@ struct hud {
 #define GAIN_ONE 65535u
 
 static struct hud *hud;
+/* How much of the file is mapped. A slot older than this shim shares a
+ * shorter file, and reading past its end would stop PICO-8 with SIGBUS, so
+ * every read beyond the header is held to this. */
+static size_t hud_len;
 /* Whether the file is mapped to be written, and long enough to take
- * PICO-8's screen: a slot older than this shim has it shorter. */
+ * PICO-8's screen. */
 static int hud_takes_screen;
 
 /* A gain as an 8-bit factor, the way SDL's colour modulation takes it. */
@@ -139,16 +144,17 @@ static struct hud *shared(void)
 	if (fd < 0)
 		return NULL;
 	off_t len = lseek(fd, 0, SEEK_END);
-	void *p = len > HUD_HEADER ? mmap(NULL, len, prot, MAP_SHARED, fd, 0) : MAP_FAILED;
+	void *p = len > HUD_HEADER ? mmap(NULL, (size_t)len, prot, MAP_SHARED, fd, 0) : MAP_FAILED;
 	close(fd);
 	if (p == MAP_FAILED)
 		return NULL;
 	if (((struct hud *)p)->magic != HUD_MAGIC) {
-		munmap(p, len);
+		munmap(p, (size_t)len);
 		return NULL;
 	}
 	hud = p;
-	hud_takes_screen = (prot & PROT_WRITE) && len >= (off_t)(SCREEN_AT + SCREEN_BYTES);
+	hud_len = (size_t)len;
+	hud_takes_screen = (prot & PROT_WRITE) && hud_len >= (size_t)(SCREEN_AT + SCREEN_BYTES);
 	return hud;
 }
 
@@ -411,6 +417,7 @@ static struct {
 	uint32_t *seen;            /* the region as read back this frame */
 	uint32_t *out;             /* what goes on screen this frame */
 	uint8_t *strip;            /* slot's strip, copied out of the shared file */
+	uint8_t *spare;            /* where the next strip is copied first */
 	uint32_t strip_seq;
 	int strip_w, strip_h;
 	int have_clean;
@@ -554,7 +561,10 @@ static void restore_gl(const struct saved_gl *s)
 	gl.UseProgram((GLuint)s->program);
 }
 
-/* Copies slot's strip out of the shared file when it has a new one. */
+/* Copies slot's strip out of the shared file when it has a new one. It is
+ * copied into `spare` and only takes the place of `strip` once slot is seen
+ * not to have written meanwhile, so `strip` always holds a whole strip of
+ * `strip_w` by `strip_h`. Both are as big as any strip can be. */
 static void take_strip(void)
 {
 	uint32_t seq = hud->seq;
@@ -562,16 +572,24 @@ static void take_strip(void)
 		return;
 	__sync_synchronize();
 	int w = (int)hud->w, h = (int)hud->h;
-	if (w <= 0 || h <= 0 || w > 1024 || h > 128)
+	if (w <= 0 || h <= 0 || w > HUD_MAX_W || h > HUD_MAX_H)
 		return;
-	uint8_t *copy = realloc(ov.strip, (size_t)w * h * 4);
-	if (!copy)
+	size_t bytes = (size_t)w * h * 4;
+	if (bytes > hud_len - HUD_HEADER)
 		return;
-	ov.strip = copy;
-	memcpy(ov.strip, strip_pixels(), (size_t)w * h * 4);
+	if (!ov.strip)
+		ov.strip = malloc(STRIP_MAX);
+	if (!ov.spare)
+		ov.spare = malloc(STRIP_MAX);
+	if (!ov.strip || !ov.spare)
+		return;
+	memcpy(ov.spare, strip_pixels(), bytes);
 	__sync_synchronize();
 	if (hud->seq != seq)
 		return;
+	uint8_t *was = ov.strip;
+	ov.strip = ov.spare;
+	ov.spare = was;
 	ov.strip_seq = seq;
 	ov.strip_w = w;
 	ov.strip_h = h;
