@@ -145,13 +145,13 @@ tar -xzOf "$ttf" "SDL2_ttf-$SDL2_TTF_VERSION/external/freetype/docs/FTL.TXT" > "
 tar -xzOf "$image" "SDL2_image-$SDL2_IMAGE_VERSION/LICENSE.txt" > "$stage/licenses/SDL2_image.txt"
 tar -xzOf "$mixer" "SDL2_mixer-$SDL2_MIXER_VERSION/LICENSE.txt" > "$stage/licenses/SDL2_mixer.txt"
 
-# libpulse-simple
+# libpulse-simple and libpulse, stand-ins that fail as PulseAudio does
+# with no server (pulse_simple.c and pulse.c say why)
 "${cross}gcc" -shared -fPIC -O2 -s -Wall -o "$stage/lib/libpulse-simple.so.0" \
 	-Wl,-soname,libpulse-simple.so.0 -Wl,--version-script,"$here/pulse.map" "$here/pulse_simple.c"
-# libpulse, libGLESv1_CM.so and libSDL2.so, which empty.c says why
-printf 'PULSE_0 { local: *; };\n' > "$work/pulse0.map"
 "${cross}gcc" -shared -fPIC -O2 -s -Wall -o "$stage/lib/libpulse.so.0" \
-	-Wl,-soname,libpulse.so.0 -Wl,--version-script,"$work/pulse0.map" "$here/empty.c"
+	-Wl,-soname,libpulse.so.0 -Wl,--version-script,"$here/pulse.map" "$here/pulse.c"
+# libGLESv1_CM.so and libSDL2.so, which empty.c says why
 mkdir -p "$work/gles"
 "${cross}gcc" -shared -fPIC -s -o "$work/gles/libGLESv1_CM.so.1" -Wl,-soname,libGLESv1_CM.so.1 "$here/empty.c"
 "${cross}gcc" -shared -fPIC -s -o "$stage/lib/libGLESv1_CM.so" -Wl,-soname,libGLESv1_CM.so \

@@ -140,6 +140,10 @@ static int MALI_CreateWindow(_THIS, SDL_Window *window)
     data->native.width = (unsigned short)window->w;
     data->native.height = (unsigned short)window->h;
 
+    /* Loaded here, the library is not unloaded here should the surface
+       fail: the window is SDL_WINDOW_OPENGL by now, and SDL unloads the
+       library for such a window as it destroys it, which SDL_CreateWindow
+       does at once when this fails. */
     if (!_this->egl_data) {
         if (SDL_GL_LoadLibrary(NULL) < 0) {
             SDL_free(data);
