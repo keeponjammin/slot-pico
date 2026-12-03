@@ -1,4 +1,5 @@
 // What PICO-8 and ports add to the app, kept in files of their own.
+mod faces;
 mod hand_off;
 mod ports_fetch;
 
@@ -4010,42 +4011,6 @@ impl App {
         for (_, shelf) in &mut self.shelves {
             shelf.set_gb_backing(shell, face);
         }
-    }
-
-    pub fn set_pico8_cart_shadow(&mut self, face: TexId) {
-        for (_, shelf) in &mut self.shelves {
-            shelf.set_pico8_shadow(face);
-        }
-    }
-
-    pub fn set_pico8_cart_backing(&mut self, face: TexId) {
-        for (_, shelf) in &mut self.shelves {
-            shelf.set_pico8_backing(face);
-        }
-    }
-
-    pub fn set_floppy_shadow(&mut self, face: TexId) {
-        for (_, shelf) in &mut self.shelves {
-            shelf.set_floppy_shadow(face);
-        }
-    }
-
-    pub fn set_floppy_backing(&mut self, face: TexId) {
-        for (_, shelf) in &mut self.shelves {
-            shelf.set_floppy_backing(face);
-        }
-    }
-
-    pub fn set_floppy_fetch(&mut self, faces: slot_ui::FloppyFetchTex) {
-        self.floppy_fetch = Some(faces);
-    }
-
-    pub fn set_floppy_shutter(&mut self, face: TexId) {
-        self.floppy_shutter = Some(face);
-    }
-
-    pub fn set_cart_open(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
-        self.shelves.get_mut(shelf)?.1.set_open(index, tex)
     }
 
     pub fn set_ground(&mut self, face: TexId) {
@@ -10635,18 +10600,6 @@ impl App {
         self.core_gb_socket_faces = sockets;
         self.core_gb_chip_faces = chips;
         self.core_gb_blank_chip_face = Some(blank);
-    }
-
-    /// The seats' silkscreen and the chips for a PICO-8 cart's own board, one of each per core.
-    pub fn set_core_pico8_part_faces(
-        &mut self,
-        sockets: Vec<TexId>,
-        chips: Vec<TexId>,
-        blank: TexId,
-    ) {
-        self.core_pico8_socket_faces = sockets;
-        self.core_pico8_chip_faces = chips;
-        self.core_pico8_blank_chip_face = Some(blank);
     }
 
     pub fn set_core_legend_faces(&mut self, dark: Vec<(TexId, u32)>, light: Vec<(TexId, u32)>) {
