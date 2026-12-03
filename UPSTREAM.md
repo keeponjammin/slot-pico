@@ -24,6 +24,11 @@ Fix the conflicts, open a pull request to `main` and let CI run: `lint` and `for
 it with a merge commit, not a squash or rebase, so `main` keeps slot's history and the next release merges on top of
 it. Then add the release to `CHANGELOG.md` and start the `release` workflow on `main`.
 
+`CHANGELOG.md` merges with git's union driver (`.gitattributes`), so it never conflicts: slot's new entries and the
+fork's are both kept. Union only keeps lines, it does not understand them, so where both sides added near the same
+place their lines can come out interleaved, or a heading twice. Read the top of the merged changelog before committing
+the merge and put each release's entries back under its own heading.
+
 ## Version numbers
 
 A release of this fork is slot's version with a fourth number: `1.17.0.1` is the first after merging slot 1.17.0,

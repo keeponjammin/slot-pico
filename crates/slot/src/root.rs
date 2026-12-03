@@ -4,7 +4,6 @@ use slot_store::{Core, Platform};
 
 pub const DIRS: &[&str] = &[
     "BIOS",
-    "BIOS/PICO-8",
     "Bezels",
     "Bezels/GBA",
     "Bezels/GB",
@@ -60,6 +59,8 @@ pub const DIRS: &[&str] = &[
     "States/NDS",
     "System",
     "Wallpapers",
+    // PICO-8's own BIOS folder, last so that upstream's list above merges cleanly.
+    "BIOS/PICO-8",
 ];
 
 pub fn ensure(root: &Path) {
