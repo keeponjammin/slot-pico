@@ -1710,6 +1710,36 @@ fn glass_is_pico8s_own_and_transparent_the_game_boys() {
 }
 
 #[test]
+fn circuit_is_pico8s_own() {
+    use slot_store::Shader;
+    assert!(Shader::PICO8.contains(&Shader::Circuit));
+    assert!(!Shader::GB.contains(&Shader::Circuit));
+    assert!(!Shader::GBA.contains(&Shader::Circuit));
+    assert_eq!(Shader::parse("circuit"), Some(Shader::Circuit));
+    let d = TempDir::new().unwrap();
+    slot::root::ensure(d.path());
+    let mut state = slot_store::read_slot_state(d.path());
+    state.shader_pico8 = Shader::Circuit;
+    state.shader_gb = Shader::Circuit;
+    slot_store::write_slot_state(d.path(), &state).unwrap();
+    let back = slot_store::read_slot_state(d.path());
+    assert_eq!(back.shader_pico8, Shader::Circuit);
+    assert_ne!(back.shader_gb, Shader::Circuit, "the Game Boy has no Circuit");
+}
+
+#[test]
+fn a_cart_on_fake08_gets_circuit() {
+    let d = TempDir::new().unwrap();
+    slot::root::ensure(d.path());
+    let mut state = slot_store::read_slot_state(d.path());
+    state.shader_pico8 = slot_store::Shader::Circuit;
+    slot_store::write_slot_state(d.path(), &state).unwrap();
+    let (a, _turn) = playing_on_fake08(d.path());
+    assert_eq!(a.screen_shader(), slot_store::Shader::Circuit);
+    assert_eq!(a.screen_effect(), slot_gfx::ScreenEffect::Circuit);
+}
+
+#[test]
 fn a_cart_on_fake08_gets_glass() {
     let d = TempDir::new().unwrap();
     slot::root::ensure(d.path());

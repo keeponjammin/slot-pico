@@ -583,6 +583,9 @@ pub enum Shader {
     /// PICO-8's own take on Transparent: black is clear glass over a dark board, and every
     /// lit pixel floats above it, casting a soft shadow.
     Glass,
+    /// PICO-8 as Short Circuit by l'indecis shows it: thin lines between the rows, a reddish
+    /// halo around everything bright, a short afterglow and punchy colours.
+    Circuit,
 }
 
 impl Shader {
@@ -604,12 +607,13 @@ impl Shader {
     ];
     /// PICO-8 draws on no LCD of its own: its pixels stay sharp, gridded, or smoothed when
     /// they are not scaled by a whole number.
-    pub const PICO8: [Shader; 5] = [
+    pub const PICO8: [Shader; 6] = [
         Shader::Off,
         Shader::Grid,
         Shader::Shimmerless,
         Shader::Crt,
         Shader::Glass,
+        Shader::Circuit,
     ];
 
     pub fn name(self) -> &'static str {
@@ -623,6 +627,7 @@ impl Shader {
             Shader::Crt => "crt",
             Shader::Transparent => "transparent",
             Shader::Glass => "glass",
+            Shader::Circuit => "circuit",
         }
     }
 
@@ -637,6 +642,7 @@ impl Shader {
             Shader::Crt,
             Shader::Transparent,
             Shader::Glass,
+            Shader::Circuit,
         ]
         .into_iter()
         .find(|s| s.name() == name)

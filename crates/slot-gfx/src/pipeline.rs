@@ -5,6 +5,7 @@ use crate::power::{screen_brightness, screen_rect_above};
 use crate::quad::Quad;
 use crate::shaders::{GAME_FRAG, RECT_VERT};
 use crate::surface::{GfxError, OUT_H, OUT_W};
+use crate::trail::Trail;
 
 pub const SCALE: u32 = 3;
 pub const SRC_W: u32 = OUT_W / SCALE;
@@ -24,6 +25,8 @@ pub struct GamePass {
     ghost: Ghost,
     /// The CRT look's glow, kept only while the effect is `Crt`.
     glow: Glow,
+    /// The Circuit look's afterglow, kept only while the effect is `Circuit`.
+    trail: Trail,
     u_rect: gl::types::GLint,
     u_bright: gl::types::GLint,
     u_uv: gl::types::GLint,
@@ -79,6 +82,7 @@ impl GamePass {
             u_uv = crate::gl::uniform_location(prog, "u_uv");
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_paper"), 1);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_glow"), 2);
+            gl::Uniform1i(crate::gl::uniform_location(prog, "u_trail"), 3);
             u_mode = crate::gl::uniform_location(prog, "u_mode");
             u_paper_size = crate::gl::uniform_location(prog, "u_paper_size");
             u_fbo = crate::gl::uniform_location(prog, "u_fbo");
@@ -94,6 +98,7 @@ impl GamePass {
             lcd: Lcd::Gba,
             ghost: Ghost::new()?,
             glow: Glow::new()?,
+            trail: Trail::new()?,
             u_rect,
             u_bright,
             u_uv,
@@ -174,6 +179,7 @@ impl GamePass {
     pub fn set_effect(&mut self, effect: ScreenEffect) {
         if effect != self.effect {
             self.glow.reset();
+            self.trail.reset();
         }
         self.effect = effect;
     }
@@ -206,6 +212,7 @@ impl GamePass {
     fn reblend(&mut self, quad: &Quad) {
         self.ghost.reset();
         self.glow.reset();
+        self.trail.reset();
         let (game, last) = (self.game[self.at], self.game[1 - self.at]);
         match (self.blend, self.held) {
             (_, 0) | (FrameBlend::Off, _) => {}
@@ -273,6 +280,9 @@ impl GamePass {
         if self.effect == ScreenEffect::Crt {
             self.glow.blur(self.shown(), quad);
         }
+        if self.effect == ScreenEffect::Circuit {
+            self.trail.take(self.shown(), quad);
+        }
     }
 
     fn shown(&self) -> gl::types::GLuint {
@@ -290,11 +300,12 @@ impl GamePass {
             }
             _ => self.src,
         };
-        self.draw_source(self.shown(), quad, src, self.layout);
+        let shown = self.shown();
+        self.draw_source(shown, self.trail.of(shown), quad, src, self.layout);
     }
 
     pub fn draw_still(&self, tex: gl::types::GLuint, quad: &Quad) {
-        self.draw_source(tex, quad, self.src, self.layout);
+        self.draw_source(tex, self.trail.of(tex), quad, self.src, self.layout);
     }
 
     /// Draws `tex`, a still the size of a game frame whose picture is `src`, with `effect`,
@@ -314,12 +325,21 @@ impl GamePass {
         self.effect = effect;
         // The glow is kept by texture name, and this one's pixels change under its name.
         self.glow.reset();
-        self.draw_source(tex, quad, src, FULL);
+        // Nor does it have an afterglow: `tex` itself adds none.
+        self.draw_source(tex, tex, quad, src, FULL);
         self.glow.reset();
         (self.fills, self.bottom, self.pic, self.effect) = kept;
     }
 
-    fn draw_source(&self, tex: gl::types::GLuint, quad: &Quad, src: [f32; 4], layout: [f32; 4]) {
+    /// Draws `tex` with `trail` as its afterglow, which only the Circuit look reads.
+    fn draw_source(
+        &self,
+        tex: gl::types::GLuint,
+        trail: gl::types::GLuint,
+        quad: &Quad,
+        src: [f32; 4],
+        layout: [f32; 4],
+    ) {
         let (x, y, w, h) = placed_in(self.frame(), layout);
         let bright = if self.fills {
             1.0
@@ -354,6 +374,10 @@ impl GamePass {
             if let Some(glow) = glow {
                 gl::ActiveTexture(gl::TEXTURE2);
                 gl::BindTexture(gl::TEXTURE_2D, glow);
+            }
+            if self.effect == ScreenEffect::Circuit {
+                gl::ActiveTexture(gl::TEXTURE3);
+                gl::BindTexture(gl::TEXTURE_2D, trail);
             }
             gl::ActiveTexture(gl::TEXTURE1);
             gl::BindTexture(gl::TEXTURE_2D, self.paper);

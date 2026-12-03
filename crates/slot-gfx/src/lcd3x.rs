@@ -24,6 +24,9 @@ pub enum ScreenEffect {
     Transparent,
     /// PICO-8's pixels floating over a dark board, casting soft shadows onto it.
     Glass,
+    /// PICO-8 as Short Circuit by l'indecis shows it: thin lines between the rows, a reddish
+    /// halo, a short afterglow and punchy colours.
+    Circuit,
 }
 
 impl ScreenEffect {
@@ -60,7 +63,9 @@ mod tests {
         assert_eq!(ScreenEffect::Crt.mode(), 7.0);
         assert_eq!(ScreenEffect::Transparent.mode(), 8.0);
         assert_eq!(ScreenEffect::Glass.mode(), 9.0);
+        assert_eq!(ScreenEffect::Circuit.mode(), 10.0);
         assert!(crate::shaders::GAME_FRAG.contains("u_mode > 7.5"));
         assert!(crate::shaders::GAME_FRAG.contains("u_mode > 8.5"));
+        assert!(crate::shaders::GAME_FRAG.contains("u_mode > 9.5"));
     }
 }

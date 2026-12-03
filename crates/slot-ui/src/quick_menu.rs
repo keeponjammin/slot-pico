@@ -1005,6 +1005,7 @@ pub enum QuickValue {
     Crt,
     Transparent,
     Glass,
+    Circuit,
     Dark,
     Light,
     Show,
@@ -1055,7 +1056,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 62] = [
+    pub const ALL: [QuickValue; 63] = [
         QuickValue::Speed1_5,
         QuickValue::Speed2,
         QuickValue::Speed3,
@@ -1071,6 +1072,7 @@ impl QuickValue {
         QuickValue::Crt,
         QuickValue::Transparent,
         QuickValue::Glass,
+        QuickValue::Circuit,
         QuickValue::Dark,
         QuickValue::Light,
         QuickValue::Show,
@@ -1169,6 +1171,7 @@ impl QuickValue {
             QuickValue::Crt => "CRT",
             QuickValue::Transparent => "Transparent",
             QuickValue::Glass => "Glass",
+            QuickValue::Circuit => "Circuit",
             QuickValue::Dark => "Dark",
             QuickValue::Light => "Light",
             QuickValue::Show => "Show",

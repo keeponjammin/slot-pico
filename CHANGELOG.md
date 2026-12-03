@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A new Circuit shader for PICO-8, on fake-08 and on your own PICO-8 alike. It is the look of [Short Circuit](https://store.steampowered.com/app/5533510/), the PICO-8 game by l'indecis, who kindly let slot use it: a thin soft line between the rows, a warm, reddish halo around everything bright, a short afterglow behind whatever moves, punchy colours and a faint glare at the top left of the glass. Sprites a game flickers on and off hold steadier under the afterglow. Pick it under Settings → Screen → PICO-8 → Shader, or from the menu while you play.
+
 ## [1.16.0.12]
 
 - When a port can't start, slot tells you why on its loading screen. A port that explains itself, as Mina the Hollower does when its game files are missing, shows its own message there. One that just stops, because it crashed or misses something, shows the last thing it said before it went back to the shelf.

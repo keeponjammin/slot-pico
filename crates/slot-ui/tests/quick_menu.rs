@@ -285,6 +285,7 @@ fn the_values_read_as_the_menu_prints_them() {
             "CRT",
             "Transparent",
             "Glass",
+            "Circuit",
             "Dark",
             "Light",
             "Show",

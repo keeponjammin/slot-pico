@@ -14,4 +14,9 @@ GNU General Public License version 2 or later.
 The paper texture (assets/paper.png, a 1024x1024 crop of textured_paper.png) is from the same shader.
 Changes: the grid bias is 1.0, so black pixels carry no grid.
 
+Circuit, PICO-8's shader in crates/slot-gfx (GAME_FRAG and trail.rs) and in
+cores/pico8-sdl/sdl_init.c, is after the screen filter of Short Circuit, a PICO-8
+game by l'indecis, and slot uses it with their permission. It takes that filter's
+own look: its scanlines, red-tinted halo, afterglow, colour grade and glare.
+
 slot itself is GNU General Public License version 3 or later, which these licenses permit.

@@ -20,8 +20,8 @@
  *   slot's own audio does (crates/slot/src/audio/volume.rs).
  * - SDL_RenderCopy: what PICO-8 draws is tinted by slot's blue light and
  *   dim gain, as slot's compositor tints every frame of its own games.
- *   With one of slot's shaders chosen for PICO-8 (CRT, Grid, Shimmerless or
- *   Glass), the shim draws PICO-8's screen itself instead, as slot's
+ *   With one of slot's shaders chosen for PICO-8 (CRT, Grid, Shimmerless,
+ *   Glass or Circuit), the shim draws PICO-8's screen itself instead, as slot's
  *   compositor draws fake-08's (see "the CRT look" below).
  * - SDL_RenderPresent: while slot shows its HUD, the strip it drew is laid
  *   over the top of each frame. PICO-8 only redraws pixels that change, so
@@ -104,6 +104,7 @@ struct hud {
 #define SHADER_GRID 2u
 #define SHADER_SHIMMERLESS 3u
 #define SHADER_GLASS 4u
+#define SHADER_CIRCUIT 5u
 
 #define GAIN_ONE 65535u
 
@@ -740,6 +741,15 @@ static struct {
 	GLuint pixel;                /* Grid, Shimmerless and Glass */
 	GLint pixel_tex, pixel_swap, pixel_look, pixel_hp, pixel_gain;
 	GLuint fbo[4], tex[4];       /* near across, near down, wide across, the glow */
+	GLuint trail, circuit;       /* programs: Circuit's afterglow, and Circuit */
+	GLint trail_tex, trail_prev, trail_swap, trail_keep;
+	GLint circuit_tex, circuit_trail, circuit_swap, circuit_foot, circuit_gain;
+	GLuint trail_fbo[2], trail_gl[2]; /* the afterglow, taking turns */
+	int trail_shown;             /* which of trail_gl holds it */
+	int trail_primed;            /* 1 while it holds one of `screen` */
+	unsigned long trailed_at;    /* `uploads` when it last took in a new screen */
+	long trail_frame;            /* ov.frame it last took a screen in, -1 for none */
+	int fading;                  /* frames left before the afterglow has faded out */
 	void *screen;                /* the SDL texture PICO-8 copies */
 	GLuint screen_gl;            /* its GL name */
 	int swap;                    /* -1 until known: 1 if red and blue are swapped in GL */
@@ -757,7 +767,7 @@ static struct {
 	Rect whole;
 	int drawn_as;                /* -1 at first, then the SHADER_* last drawn */
 	int redraw;                  /* frames left to draw `last` whole again */
-} crt = { .swap = -1, .drawn_as = -1 };
+} crt = { .swap = -1, .drawn_as = -1, .trail_frame = -1 };
 
 /* Read the screen back to learn `swap` at most this often, this many times:
  * each read makes the CPU wait for the GPU. */
@@ -963,6 +973,102 @@ static const char *pixel_fs =
 	"    gl_FragColor = vec4(c * gain, 1.0);\n"
 	"}\n";
 
+/* ---- Circuit ------------------------------------------------------------ *
+ *
+ * After the screen filter of Short Circuit by l'indecis (used with
+ * permission), as slot's compositor draws it for fake-08
+ * (crates/slot-gfx/src/shaders.rs, GAME_FRAG mode 10, and trail.rs): a thin
+ * soft line between the rows, a reddish halo around everything bright, a
+ * short afterglow, punchy colours and a faint glare at the top left.
+ *
+ * The afterglow is a 128x128 texture of its own: every frame each colour of
+ * each pixel keeps the brighter of PICO-8's screen and the afterglow before
+ * it, faded by TRAIL_KEEP. It fades by frames shown, not by screens PICO-8
+ * changes, so it dies out even when PICO-8 stops copying a screen that no
+ * longer changes (see crt_present). */
+
+/* How much of the afterglow is left after one frame, and the frames it takes
+ * to fade out entirely: 0.65 to the 13th of 255 is under one step. */
+#define TRAIL_KEEP 0.65f
+#define TRAIL_FRAMES 14
+
+/* The afterglow, by its colours the right way round. The half step it loses
+ * each frame lets it fade all the way out in eight bits. */
+static const char *trail_fs =
+	"precision mediump float;\n"
+	"uniform sampler2D tex;\n"
+	"uniform sampler2D prev;\n"
+	"uniform float swap;\n"
+	"uniform float keep;\n"
+	"varying vec2 v;\n"
+	"void main() {\n"
+	"    vec3 now = texture2D(tex, v).rgb;\n"
+	"    now = mix(now, now.bgr, swap);\n"
+	"    vec3 was = texture2D(prev, v).rgb;\n"
+	"    gl_FragColor = vec4(max(now, was * keep - 0.5 / 255.0), 1.0);\n"
+	"}\n";
+
+/* `foot` is how many PICO-8 rows one window pixel spans. */
+static const char *circuit_fs =
+	"#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+	"precision highp float;\n"
+	"#else\n"
+	"precision mediump float;\n"
+	"#endif\n"
+	"uniform sampler2D tex;\n"
+	"uniform sampler2D trail;\n"
+	"uniform float swap;\n"
+	"uniform float foot;\n"
+	"uniform vec3 gain;\n"
+	"varying vec2 v;\n"
+	"const float SIZE = 128.0;\n"
+	"const float SCAN = 0.25;\n"
+	"const float THIN = 6.0;\n"
+	"const float THRESHOLD = 0.09;\n"
+	"const float RADIUS = 1.3;\n"
+	"const float BLOOM = 0.28;\n"
+	/* Red phosphor spreads further than green and blue. */
+	"const vec3 HALO = vec3(1.0, 0.704, 0.593);\n"
+	"const float TRAIL = 1.0;\n"
+	"const float BRIGHT = 0.94;\n"
+	"const float CONTRAST = 1.11;\n"
+	"const float SATURATION = 1.35;\n"
+	"const float GAMMA = 1.32;\n"
+	"const float GLARE = 0.05;\n"
+	"vec3 at(vec2 p) {\n"
+	"    vec3 c = texture2D(tex, (clamp(floor(p), 0.0, SIZE - 1.0) + 0.5) / SIZE).rgb;\n"
+	"    return mix(c, c.bgr, swap);\n"
+	"}\n"
+	/* How dark the line between two rows is at `y` rows. */
+	"float line(float y) { return pow(0.5 + 0.5 * cos(y * 6.283185307), THIN); }\n"
+	"void main() {\n"
+	"    vec2 p = v * SIZE;\n"
+	"    vec3 c = at(p);\n"
+	/* Averaged over the window pixel, `foot` rows tall. */
+	"    float q = foot * 0.25;\n"
+	"    float l = 0.25 * (line(p.y - 1.5 * q) + line(p.y - 0.5 * q)\n"
+	"            + line(p.y + 0.5 * q) + line(p.y + 1.5 * q));\n"
+	"    vec3 k = c * (1.0 - SCAN * l);\n"
+	/* The halo: what is bright, read at 16 points over a disc (golden angle). */
+	"    vec3 halo = vec3(0.0);\n"
+	"    for (int i = 0; i < 16; i++) {\n"
+	"        float fi = float(i) + 0.5;\n"
+	"        float a = fi * 2.39996;\n"
+	"        float r = sqrt(fi / 16.0) * RADIUS;\n"
+	"        halo += max(at(p + vec2(cos(a), -sin(a)) * r) - THRESHOLD, 0.0);\n"
+	"    }\n"
+	"    k += halo * (BLOOM / 16.0) * HALO;\n"
+	"    k += max(texture2D(trail, v).rgb - c, 0.0) * TRAIL;\n"
+	"    k *= BRIGHT;\n"
+	"    k = (k - 0.5) * CONTRAST + 0.5;\n"
+	"    k = mix(vec3(dot(k, vec3(0.299, 0.587, 0.114))), k, SATURATION);\n"
+	"    k = pow(max(k, 0.0), vec3(1.0 / GAMMA));\n"
+	"    vec2 e = v * 2.0 - 1.0;\n"
+	"    float glare = smoothstep(0.9, 0.0, length(e - vec2(-0.6, -0.6)));\n"
+	"    k += GLARE * glare * glare;\n"
+	"    gl_FragColor = vec4(clamp(k, 0.0, 1.0) * gain, 1.0);\n"
+	"}\n";
+
 static GLuint program(const char *vs, const char *fs)
 {
 	GLuint v = shader(GL_VERTEX_SHADER, vs), f = shader(GL_FRAGMENT_SHADER, fs);
@@ -986,8 +1092,19 @@ static int crt_set_up(void)
 	crt.blur = program(crt_vs, crt_blur_fs);
 	crt.final = program(crt_vs, crt_final_fs);
 	crt.pixel = program(crt_vs, pixel_fs);
-	if (!crt.blur || !crt.final || !crt.pixel)
+	crt.trail = program(crt_vs, trail_fs);
+	crt.circuit = program(crt_vs, circuit_fs);
+	if (!crt.blur || !crt.final || !crt.pixel || !crt.trail || !crt.circuit)
 		return 0;
+	crt.trail_tex = gl.GetUniformLocation(crt.trail, "tex");
+	crt.trail_prev = gl.GetUniformLocation(crt.trail, "prev");
+	crt.trail_swap = gl.GetUniformLocation(crt.trail, "swap");
+	crt.trail_keep = gl.GetUniformLocation(crt.trail, "keep");
+	crt.circuit_tex = gl.GetUniformLocation(crt.circuit, "tex");
+	crt.circuit_trail = gl.GetUniformLocation(crt.circuit, "trail");
+	crt.circuit_swap = gl.GetUniformLocation(crt.circuit, "swap");
+	crt.circuit_foot = gl.GetUniformLocation(crt.circuit, "foot");
+	crt.circuit_gain = gl.GetUniformLocation(crt.circuit, "gain");
 	crt.pixel_tex = gl.GetUniformLocation(crt.pixel, "tex");
 	crt.pixel_swap = gl.GetUniformLocation(crt.pixel, "swap");
 	crt.pixel_look = gl.GetUniformLocation(crt.pixel, "look");
@@ -1018,6 +1135,20 @@ static int crt_set_up(void)
 		gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, CRT_SIZE, CRT_SIZE, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 		gl.BindFramebuffer(GL_FRAMEBUFFER, crt.fbo[i]);
 		gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, crt.tex[i], 0);
+		if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+			return 0;
+	}
+	gl.GenTextures(2, crt.trail_gl);
+	gl.GenFramebuffers(2, crt.trail_fbo);
+	for (int i = 0; i < 2; i++) {
+		gl.BindTexture(GL_TEXTURE_2D, crt.trail_gl[i]);
+		gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, CRT_SIZE, CRT_SIZE, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		gl.BindFramebuffer(GL_FRAMEBUFFER, crt.trail_fbo[i]);
+		gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, crt.trail_gl[i], 0);
 		if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 			return 0;
 	}
@@ -1242,6 +1373,7 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 		crt.looked = 0;
 		crt.blurred = 0;
 		crt.upload_seen = 0;
+		crt.trail_primed = 0;
 	}
 	if (!logged) {
 		logged = 1;
@@ -1270,8 +1402,10 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 		gl.BindFramebuffer(GL_FRAMEBUFFER, crt.fbo[0]);
 		crt.looked++;
 		learn_swap();
-		if (crt.swap >= 0)
+		if (crt.swap >= 0) {
 			crt.blurred = 0;
+			crt.trail_primed = 0;
+		}
 	}
 	crt.copies++;
 	float swap = crt.swap < 0 ? (format == SDL_ARGB8888 || format == SDL_XRGB8888) : (float)crt.swap;
@@ -1309,6 +1443,37 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 		crt.blurred = 1;
 		crt.blurred_at = crt.uploads;
 	}
+	/* Circuit's afterglow takes in the screen once a frame, until it has
+	 * faded out with no new screen to take in. Another look forgets it. */
+	if (look != SHADER_CIRCUIT) {
+		crt.trail_primed = 0;
+	} else if (crt.trail_frame != ov.frame) {
+		if (!crt.trail_primed || !crt.upload_seen || crt.trailed_at != crt.uploads)
+			crt.fading = TRAIL_FRAMES;
+		if (crt.fading > 0) {
+			int next = 1 - crt.trail_shown;
+			gl.Viewport(0, 0, CRT_SIZE, CRT_SIZE);
+			gl.UseProgram(crt.trail);
+			gl.Uniform1i(crt.trail_tex, 0);
+			gl.Uniform1i(crt.trail_prev, 1);
+			gl.Uniform1f(crt.trail_swap, swap);
+			gl.Uniform1f(crt.trail_keep, crt.trail_primed ? TRAIL_KEEP : 0.0f);
+			gl.ActiveTexture(GL_TEXTURE1);
+			gl.BindTexture(GL_TEXTURE_2D, crt.trail_gl[crt.trail_shown]);
+			gl.ActiveTexture(GL_TEXTURE0);
+			gl.BindFramebuffer(GL_FRAMEBUFFER, crt.trail_fbo[next]);
+			gl.BindTexture(GL_TEXTURE_2D, crt.screen_gl);
+			/* The other way up from the glow's passes: its top row (t = 0)
+			 * goes into the texture's first row, so the afterglow is the
+			 * same way up as the screen. */
+			quad(-1.0f, 1.0f, 1.0f, -1.0f);
+			crt.trail_shown = next;
+			crt.trail_primed = 1;
+			crt.trailed_at = crt.uploads;
+			crt.fading--;
+		}
+		crt.trail_frame = ov.frame;
+	}
 	gl.ActiveTexture(GL_TEXTURE1);
 	gl.BindTexture(GL_TEXTURE_2D, (GLuint)unit1);
 	gl.ActiveTexture(GL_TEXTURE0);
@@ -1332,6 +1497,26 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 	/* The screen itself, where SDL would have put it. */
 	gl.BindFramebuffer(GL_FRAMEBUFFER, (GLuint)saved.framebuffer);
 	gl.Viewport(0, 0, win_w, win_h);
+	if (look == SHADER_CIRCUIT) {
+		gl.UseProgram(crt.circuit);
+		gl.Uniform1i(crt.circuit_tex, 0);
+		gl.Uniform1i(crt.circuit_trail, 1);
+		gl.Uniform1f(crt.circuit_swap, swap);
+		gl.Uniform1f(crt.circuit_foot, (float)CRT_SIZE / fh);
+		gl.Uniform3f(crt.circuit_gain, (float)hud->gain[0] / GAIN_ONE, (float)hud->gain[1] / GAIN_ONE,
+			     (float)hud->gain[2] / GAIN_ONE);
+		gl.ActiveTexture(GL_TEXTURE1);
+		gl.BindTexture(GL_TEXTURE_2D, crt.trail_primed ? crt.trail_gl[crt.trail_shown] : crt.screen_gl);
+		gl.ActiveTexture(GL_TEXTURE0);
+		gl.BindTexture(GL_TEXTURE_2D, crt.screen_gl);
+		quad(fx / (float)win_w * 2.0f - 1.0f, 1.0f - (fy + fh) / (float)win_h * 2.0f,
+		     (fx + fw) / (float)win_w * 2.0f - 1.0f, 1.0f - fy / (float)win_h * 2.0f);
+		gl.ActiveTexture(GL_TEXTURE1);
+		gl.BindTexture(GL_TEXTURE_2D, (GLuint)unit1);
+		gl.ActiveTexture(GL_TEXTURE0);
+		restore_gl(&saved);
+		return 1;
+	}
 	if (look != SHADER_CRT) {
 		gl.UseProgram(crt.pixel);
 		gl.Uniform1i(crt.pixel_tex, 0);
@@ -1544,7 +1729,8 @@ void SDL_UnlockTexture(void *texture)
 /* Whether the shim draws PICO-8's screen with `look` itself. */
 static int drawn_by_shim(uint32_t look)
 {
-	return look == SHADER_CRT || look == SHADER_GRID || look == SHADER_SHIMMERLESS || look == SHADER_GLASS;
+	return look == SHADER_CRT || look == SHADER_GRID || look == SHADER_SHIMMERLESS || look == SHADER_GLASS ||
+	       look == SHADER_CIRCUIT;
 }
 
 /* What SDL_RenderCopy does without the CRT look: tinted by slot's blue
@@ -1607,6 +1793,13 @@ static void crt_present(void *renderer)
 		crt.drawn_as = (int)as;
 		crt.redraw = HISTORY;
 		fprintf(stderr, "slot: pico8: crt: shader %u\n", as);
+	}
+	/* Circuit's afterglow fades out frame by frame, also when PICO-8 did
+	 * not copy its screen this frame: draw it again until it has. */
+	if (crt.redraw <= 0 && as == SHADER_CIRCUIT && crt.last && crt.fading > 0 && crt.trail_frame != ov.frame) {
+		if (!crt_copy(renderer, crt.last, NULL, &crt.whole, as))
+			plain_copy(renderer, crt.last, NULL, &crt.whole);
+		return;
 	}
 	if (crt.redraw <= 0 || !crt.last)
 		return;
