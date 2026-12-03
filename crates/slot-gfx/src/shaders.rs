@@ -254,9 +254,6 @@ void main() {
 }
 "#;
 
-/// One direction of a 9-tap Gaussian, `u_step` apart (two game pixels: sigma 3.2 of them), as the
-/// PICO-8 SDL shim blurs. In the first pass `u_bright` keeps only what glows: nothing of dark
-/// colours, all of the brightest.
 /// One direction of a Gaussian of `u_sigma` game pixels, `u_step` being one pixel. Every pixel
 /// within reach counts, so a sharp edge blurs smoothly instead of leaving copies of itself a
 /// few pixels on. With `u_pairs` 0 it reads eight pixels each way, one by one, which holds
