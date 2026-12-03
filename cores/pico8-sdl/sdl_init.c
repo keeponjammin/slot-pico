@@ -34,6 +34,9 @@
  *   where it goes in the window. slot stops PICO-8 for its menu and draws
  *   that copy again under the menu with whichever look is chosen there, so
  *   a change of look shows at once, not only once PICO-8 carries on.
+ * - SDL_DestroyTexture and SDL_DestroyRenderer: what the shim knows of
+ *   PICO-8's screen texture, and what it made in SDL's GL context, is
+ *   forgotten once SDL lets go of them.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -1098,7 +1101,8 @@ static int crt_set_up(void)
 		if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 			return 0;
 	}
-	crt.probe = calloc(CRT_SIZE * CRT_SIZE, 4);
+	if (!crt.probe)
+		crt.probe = calloc(CRT_SIZE * CRT_SIZE, 4);
 	return crt.probe != NULL;
 }
 
@@ -1243,7 +1247,7 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 	static int (*output_size)(void *, int *, int *);
 	static void *(*target)(void *);
 	static int (*flush)(void *);
-	static int logged;
+	static int logged, said_unbound;
 	if (crt.failed)
 		return 0;
 	if (!query) {
@@ -1310,9 +1314,19 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 		 * nothing is bound, so it binds its own again when it next draws. */
 		GLint name = 0;
 		float bw = 0.0f, bh = 0.0f;
-		bind(texture, &bw, &bh);
-		gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &name);
-		unbind(texture);
+		if (bind(texture, &bw, &bh) == 0) {
+			gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &name);
+			unbind(texture);
+		}
+		if (name == 0) {
+			/* Not a texture of SDL's GL renderer: SDL draws it. */
+			if (!said_unbound) {
+				said_unbound = 1;
+				fprintf(stderr, "slot: pico8: crt: could not bind PICO-8's screen, drawn plain\n");
+			}
+			restore_gl(&saved);
+			return 0;
+		}
 		crt.screen = texture;
 		crt.screen_gl = (GLuint)name;
 		crt.swap = -1;
@@ -1616,6 +1630,60 @@ void SDL_UnlockTexture(void *texture)
 	if (real)
 		real(texture);
 	crt_uploaded(texture);
+}
+
+/* The shim knows PICO-8's screen by its SDL texture and that texture's GL
+ * name. Once SDL lets go of it, a texture SDL makes later can come at the
+ * same address and GL can hand out the same name, so forget it: the shim
+ * would otherwise draw from a texture that is gone, or from one that only
+ * looks like the old. */
+static void forget_texture(void *texture)
+{
+	if (!texture)
+		return;
+	if (texture == crt.screen) {
+		crt.screen = NULL;
+		crt.screen_gl = 0;
+		crt.blurred = 0;
+		crt.upload_seen = 0;
+	}
+	if (texture == crt.last) {
+		crt.last = NULL;
+		crt.redraw = 0;
+	}
+	if (texture == locked.texture)
+		locked.texture = NULL;
+}
+
+void SDL_DestroyTexture(void *texture)
+{
+	static void (*real)(void *);
+	if (!real)
+		*(void **)&real = dlsym(RTLD_NEXT, "SDL_DestroyTexture");
+	forget_texture(texture);
+	if (real)
+		real(texture);
+}
+
+/* SDL destroys a renderer's textures itself, without SDL_DestroyTexture,
+ * and its GL context with them, so whatever the shim made in that context
+ * is gone too: set it up again in the next one. */
+void SDL_DestroyRenderer(void *renderer)
+{
+	static void (*real)(void *);
+	if (!real)
+		*(void **)&real = dlsym(RTLD_NEXT, "SDL_DestroyRenderer");
+	forget_texture(crt.screen);
+	forget_texture(crt.last);
+	locked.texture = NULL;
+	crt.ready = 0;
+	ov.ready = 0;
+	ov.have_clean = 0;
+	ov.restoring = 0;
+	for (int i = 0; i < HISTORY; i++)
+		ov.history[i].frame = -1;
+	if (real)
+		real(renderer);
 }
 
 /* Whether the shim draws PICO-8's screen with `look` itself. */
