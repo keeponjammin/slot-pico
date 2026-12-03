@@ -6,6 +6,10 @@ use crate::icon::{haloed, haloed_with, icon_coverage, Icon, HALO_PX, WARNING_INK
 use crate::text;
 use crate::{CartFace, QuickRow};
 
+// The fork's own banners, kept apart from upstream's list.
+#[path = "toast_fork.rs"]
+mod fork;
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Toast {
     StateSaved,
@@ -52,7 +56,7 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 39] = [
+    const FIXED: [Toast; 32] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::GameReset,
@@ -73,9 +77,6 @@ impl Toast {
         Toast::ShaderDot,
         Toast::ShaderSimpletex,
         Toast::ShaderShimmerless,
-        Toast::ShaderCrt,
-        Toast::ShaderTransparent,
-        Toast::ShaderGlass,
         Toast::CardUnwritable,
         Toast::CardRepair,
         Toast::CardRepairCharge,
@@ -88,10 +89,6 @@ impl Toast {
         Toast::TintLow,
         Toast::TintMedium,
         Toast::TintHigh,
-        Toast::PortsFetching,
-        Toast::PortsReady,
-        Toast::PortsFetchFailed,
-        Toast::PortsNeedWifi,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -99,10 +96,14 @@ impl Toast {
             .into_iter()
             .chain(GbColors::all().map(Toast::Palette))
             .chain(bound_rows().map(Toast::Duplicate))
+            .chain(Self::FORK)
             .collect()
     }
 
     pub fn index(self) -> usize {
+        if let Some(at) = self.fork_index() {
+            return at;
+        }
         match self {
             Toast::Palette(p) => Self::FIXED.len() + p.index(),
             Toast::Duplicate(row) => {
@@ -130,14 +131,12 @@ impl Toast {
     }
 
     pub fn hold_ms(self) -> crate::hud::Millis {
+        if let Some(ms) = self.fork_hold_ms() {
+            return ms;
+        }
         match self {
             Toast::CardRepaired | Toast::CardRepairFailed => REPAIR_HOLD_MS,
             Toast::Duplicate(_) | Toast::KidUnlocked => WARNING_HOLD_MS,
-            // Getting ports ready is said again for as long as it takes.
-            Toast::PortsFetching
-            | Toast::PortsReady
-            | Toast::PortsFetchFailed
-            | Toast::PortsNeedWifi => WARNING_HOLD_MS,
             Toast::TintOff | Toast::TintLow | Toast::TintMedium | Toast::TintHigh => TINT_HOLD_MS,
             _ => crate::hud::HUD_MS,
         }
