@@ -123,10 +123,11 @@ fn the_owners_pico8_steps_through_the_shaders_fake08_has() {
             Shader::Shimmerless,
             Shader::Crt,
             Shader::Glass,
+            Shader::Circuit,
             Shader::Off
         ]
     );
-    assert_eq!(next_shader(Shader::Off, false), Shader::Glass);
+    assert_eq!(next_shader(Shader::Off, false), Shader::Circuit);
     assert_eq!(next_shader(Shader::Grid, false), Shader::Off);
     for (s, v) in [
         (Shader::Off, QuickValue::Off),
@@ -134,6 +135,7 @@ fn the_owners_pico8_steps_through_the_shaders_fake08_has() {
         (Shader::Shimmerless, QuickValue::Shimmerless),
         (Shader::Crt, QuickValue::Crt),
         (Shader::Glass, QuickValue::Glass),
+        (Shader::Circuit, QuickValue::Circuit),
     ] {
         assert_eq!(shader_value(s), v);
     }
@@ -274,6 +276,7 @@ fn each_of_pico8s_shaders_has_the_compositors_look() {
             Shader::Grid => ScreenEffect::Grid,
             Shader::Shimmerless => ScreenEffect::Shimmerless,
             Shader::Glass => ScreenEffect::Glass,
+            Shader::Circuit => ScreenEffect::Circuit,
             other => panic!("{other:?} is not one of PICO-8's"),
         };
         assert_eq!(*effect, want, "{shader:?}");

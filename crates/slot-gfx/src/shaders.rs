@@ -62,6 +62,7 @@ precision mediump float;
 uniform sampler2D u_game;
 uniform sampler2D u_paper;
 uniform sampler2D u_glow;
+uniform sampler2D u_trail;
 uniform vec2 u_src;
 uniform vec4 u_uv;
 uniform float u_bright;
@@ -130,12 +131,66 @@ float glass_solid_at(vec2 p) {
     vec2 hi = u_pic.zw * u_src - 1.0;
     return glass_solid(texture2D(u_game, (clamp(floor(p), lo, hi) + 0.5) / u_src).rgb);
 }
+// Circuit, after the screen filter of Short Circuit by l'indecis (used with permission): a thin
+// soft line between the rows, a reddish halo around everything bright, a short afterglow,
+// punchy colours and a faint glare at the top left of the glass. cores/pico8-sdl/sdl_init.c
+// draws the same for the owner's PICO-8.
+const float circuit_scan = 0.25;
+const float circuit_thin = 6.0;
+const float circuit_threshold = 0.09;
+const float circuit_radius = 1.3;
+const float circuit_bloom = 0.28;
+// Red phosphor spreads further than green and blue: the halo is warmer than what makes it.
+const vec3 circuit_halo = vec3(1.0, 0.704, 0.593);
+const float circuit_trail = 1.0;
+const float circuit_bright = 0.94;
+const float circuit_contrast = 1.11;
+const float circuit_saturation = 1.35;
+const float circuit_gamma = 1.32;
+const float circuit_glare = 0.05;
+// How dark the line between two rows is at `y` rows: darkest where the rows meet.
+float circuit_line(float y) {
+    return pow(0.5 + 0.5 * cos(y * 6.283185307), circuit_thin);
+}
+vec3 circuit_bright_at(vec2 at) {
+    vec2 lo = u_pic.xy;
+    vec2 hi = u_pic.zw - 0.5 / u_src;
+    return max(texture2D(u_game, clamp(at, lo, hi)).rgb - circuit_threshold, 0.0);
+}
 void main() {
     vec2 uv = u_uv.xy + v_uv * u_uv.zw;
     vec2 f = fract(uv * u_src);
     vec3 c = texture2D(u_game, uv).rgb;
     bool inside = all(greaterThanEqual(uv, u_pic.xy)) && all(lessThan(uv, u_pic.zw));
     if (!inside) {
+    } else if (u_mode > 9.5) {
+        // The line, averaged over the screen pixel, `foot` rows tall, so it neither flickers
+        // nor vanishes when PICO-8 is scaled by a small or an uneven number.
+        float foot = u_uv.w * u_src.y / (u_rect.w * u_fbo.y);
+        float y = uv.y * u_src.y;
+        float q = foot * 0.25;
+        float line = 0.25 * (circuit_line(y - 1.5 * q) + circuit_line(y - 0.5 * q)
+                   + circuit_line(y + 0.5 * q) + circuit_line(y + 1.5 * q));
+        vec3 k = c * (1.0 - circuit_scan * line);
+        // The halo: what is bright, read at 16 points spread over a disc (golden angle).
+        vec3 halo = vec3(0.0);
+        for (int i = 0; i < 16; i++) {
+            float fi = float(i) + 0.5;
+            float a = fi * 2.39996;
+            float r = sqrt(fi / 16.0) * circuit_radius;
+            halo += circuit_bright_at(uv + vec2(cos(a), -sin(a)) * r / u_src);
+        }
+        k += halo * (circuit_bloom / 16.0) * circuit_halo;
+        // The afterglow: what the last frames left above this one.
+        k += max(texture2D(u_trail, uv).rgb - c, 0.0) * circuit_trail;
+        k *= circuit_bright;
+        k = (k - 0.5) * circuit_contrast + 0.5;
+        k = mix(vec3(dot(k, vec3(0.299, 0.587, 0.114))), k, circuit_saturation);
+        k = pow(max(k, 0.0), vec3(1.0 / circuit_gamma));
+        vec2 e = (uv - u_pic.xy) / (u_pic.zw - u_pic.xy) * 2.0 - 1.0;
+        float glare = smoothstep(0.9, 0.0, length(e - vec2(-0.6, -0.6)));
+        k += circuit_glare * glare * glare;
+        c = clamp(k, 0.0, 1.0);
     } else if (u_mode > 8.5) {
         float grain = texture2D(u_paper, (floor(gl_FragCoord.xy - u_origin) + 0.5) / u_paper_size).r;
         vec3 board = glass_board * (0.85 + 0.3 * grain);
@@ -482,6 +537,22 @@ void main() {
     c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, 1.0 + u_saturation);
     c = (c - 0.5) * (1.0 + u_contrast) + 0.5;
     FRAG_COLOR = vec4(clamp(c, 0.0, 1.0) * u_gain, 1.0);
+}
+"#;
+
+/// The afterglow of the Circuit look (see trail.rs): each colour keeps the brighter of the new
+/// frame and the afterglow before it, faded by `u_keep`. The half step it loses each frame lets
+/// it fade all the way out in eight bits.
+pub const TRAIL_FRAG: &str = r#"
+precision mediump float;
+uniform sampler2D u_tex;
+uniform sampler2D u_prev;
+uniform float u_keep;
+varying vec2 v_uv;
+void main() {
+    vec3 now = texture2D(u_tex, v_uv).rgb;
+    vec3 was = texture2D(u_prev, v_uv).rgb;
+    FRAG_COLOR = vec4(max(now, was * u_keep - 0.5 / 255.0), 1.0);
 }
 "#;
 

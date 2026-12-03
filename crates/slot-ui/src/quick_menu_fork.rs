@@ -97,10 +97,11 @@ impl QuickRow {
 
 impl QuickValue {
     /// The fork's values, in declaration order.
-    pub const FORK: [QuickValue; 5] = [
+    pub const FORK: [QuickValue; 6] = [
         QuickValue::Crt,
         QuickValue::Transparent,
         QuickValue::Glass,
+        QuickValue::Circuit,
         QuickValue::Fake08,
         QuickValue::Pico8,
     ];

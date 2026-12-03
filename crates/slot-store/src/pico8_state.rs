@@ -33,12 +33,13 @@ impl Scale {
 impl Shader {
     /// PICO-8 draws on no LCD of its own: its pixels stay sharp, gridded, or smoothed when
     /// they are not scaled by a whole number.
-    pub const PICO8: [Shader; 5] = [
+    pub const PICO8: [Shader; 6] = [
         Shader::Off,
         Shader::Grid,
         Shader::Shimmerless,
         Shader::Crt,
         Shader::Glass,
+        Shader::Circuit,
     ];
 }
 

@@ -106,7 +106,7 @@ fn the_forks_rows_and_values_each_answer_to_their_place_in_all() {
 fn the_forks_values_read_as_the_menu_prints_them() {
     assert_eq!(
         QuickValue::FORK.map(QuickValue::text),
-        ["CRT", "Transparent", "Glass", "fake-08", "PICO-8"]
+        ["CRT", "Transparent", "Glass", "Circuit", "fake-08", "PICO-8"]
     );
 }
 
@@ -136,6 +136,7 @@ fn the_forks_banners_follow_all_of_upstreams() {
         Toast::ShaderCrt,
         Toast::ShaderTransparent,
         Toast::ShaderGlass,
+        Toast::ShaderCircuit,
         Toast::PortsFetching,
         Toast::PortsReady,
         Toast::PortsFetchFailed,
@@ -170,6 +171,7 @@ fn the_forks_banners_read_as_they_happen() {
     assert_eq!(Toast::ShaderCrt.text(), "Shader: CRT");
     assert_eq!(Toast::ShaderTransparent.text(), "Shader: Transparent");
     assert_eq!(Toast::ShaderGlass.text(), "Shader: Glass");
+    assert_eq!(Toast::ShaderCircuit.text(), "Shader: Circuit");
     assert_eq!(Toast::PortsFetching.text(), "Getting ports ready");
     assert_eq!(Toast::PortsReady.text(), "Ports are ready");
     assert_eq!(Toast::PortsFetchFailed.text(), "Could not get ports ready");

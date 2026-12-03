@@ -5056,6 +5056,8 @@ impl App {
             Shader::Transparent => ScreenEffect::Transparent,
             // The owner's PICO-8 draws it in its SDL shim too.
             Shader::Glass => ScreenEffect::Glass,
+            // And this one.
+            Shader::Circuit => ScreenEffect::Circuit,
         }
     }
 
@@ -7134,6 +7136,7 @@ impl App {
             Shader::Crt => Toast::ShaderCrt,
             Shader::Transparent => Toast::ShaderTransparent,
             Shader::Glass => Toast::ShaderGlass,
+            Shader::Circuit => Toast::ShaderCircuit,
         };
         self.persist();
         self.hud.toast(said, self.now());
@@ -16420,6 +16423,7 @@ fn shader_value(shader: Shader) -> QuickValue {
         Shader::Crt => QuickValue::Crt,
         Shader::Transparent => QuickValue::Transparent,
         Shader::Glass => QuickValue::Glass,
+        Shader::Circuit => QuickValue::Circuit,
     }
 }
 

@@ -575,6 +575,9 @@ pub enum Shader {
     /// PICO-8's own take on Transparent: black is clear glass over a dark board, and every
     /// lit pixel floats above it, casting a soft shadow.
     Glass,
+    /// PICO-8 as Short Circuit by l'indecis shows it: thin lines between the rows, a reddish
+    /// halo around everything bright, a short afterglow and punchy colours.
+    Circuit,
 }
 
 impl Shader {
@@ -606,6 +609,7 @@ impl Shader {
             Shader::Crt => "crt",
             Shader::Transparent => "transparent",
             Shader::Glass => "glass",
+            Shader::Circuit => "circuit",
         }
     }
 
@@ -620,6 +624,7 @@ impl Shader {
             Shader::Crt,
             Shader::Transparent,
             Shader::Glass,
+            Shader::Circuit,
         ]
         .into_iter()
         .find(|s| s.name() == name)

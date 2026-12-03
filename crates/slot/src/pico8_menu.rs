@@ -27,7 +27,7 @@ pub const ROWS: [QuickRow; 5] = [
 
 /// The shaders the owner's PICO-8 is drawn with: the shim draws each of
 /// PICO-8's, as slot's compositor draws them for fake-08.
-pub const SHADERS: [Shader; 5] = Shader::PICO8;
+pub const SHADERS: [Shader; 6] = Shader::PICO8;
 
 /// The shader after `shader`, stepping left or right through `SHADERS`. One
 /// it does not draw counts as Off.
@@ -46,6 +46,7 @@ pub fn shader_value(shader: Shader) -> QuickValue {
     match shader {
         Shader::Crt => QuickValue::Crt,
         Shader::Glass => QuickValue::Glass,
+        Shader::Circuit => QuickValue::Circuit,
         Shader::Grid => QuickValue::Grid,
         Shader::Shimmerless => QuickValue::Shimmerless,
         _ => QuickValue::Off,
@@ -59,6 +60,7 @@ pub fn effect_of(shader: Shader) -> slot_gfx::ScreenEffect {
     match shader {
         Shader::Crt => ScreenEffect::Crt,
         Shader::Glass => ScreenEffect::Glass,
+        Shader::Circuit => ScreenEffect::Circuit,
         Shader::Grid => ScreenEffect::Grid,
         Shader::Shimmerless => ScreenEffect::Shimmerless,
         _ => ScreenEffect::None,
