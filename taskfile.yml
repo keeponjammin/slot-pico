@@ -9,6 +9,9 @@ vars:
   GAMBATTE_COMMIT: 77f2567d718b8973d02caa2daa8dce4953faf811
   FAKE08_COMMIT: 814991a2571ad3970e386cef48f3b148aa1c27b9
   Z8LUA_COMMIT: e6928578d46b61fd5ea30cfcf547e855a30a0553
+  # Of the archives' tar, before gzip: GitHub has changed how it compresses them before.
+  FAKE08_SHA256: 41a0fe1ab4db49219ed54845539edce0bc99d5bb70353ee927f36b12a3f6573d
+  Z8LUA_SHA256: b91e41a10ed496a933710a717f270b4cea245573b21d68633e20c7d83b0159ae
   DSPERATE_COMMIT: 0688b410e0fc7f373023a7b4b0eb6caf48ce5f6d
   EXFATPROGS_VERSION: 1.4.3
   EXFATPROGS_SHA256: 4b5052cba6ff9f6dcb1c63eeeac328620472c5b0b3caf3d38e4ada50e75469d3
@@ -511,6 +514,10 @@ tasks:
         curl -fsSL -o vendor/z8lua-src.tar.gz "https://github.com/jtothebell/z8lua/archive/{{.Z8LUA_COMMIT}}.tar.gz"
         tar -tzf vendor/fake08-src.tar.gz | grep "^fake-08-{{.FAKE08_COMMIT}}/platform/libretro/Makefile$" > /dev/null
         tar -tzf vendor/z8lua-src.tar.gz | grep "^z8lua-{{.Z8LUA_COMMIT}}/eris.c$" > /dev/null
+        for a in "fake08-src {{.FAKE08_SHA256}}" "z8lua-src {{.Z8LUA_SHA256}}"; do
+          got="$(gzip -dc "vendor/${a% *}.tar.gz" | shasum -a 256 | cut -d' ' -f1)"
+          [ "$got" = "${a#* }" ] || { echo "vendor/${a% *}.tar.gz is not the one pinned: its tar is $got" >&2; exit 1; }
+        done
       - task: device:sh
         vars:
           CMD: >-

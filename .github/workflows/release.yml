@@ -4,6 +4,7 @@ name: release
 # number: slot's own version plus a fourth number for this fork, as in 1.16.0.1, then
 # 1.16.0.2, and 1.16.1.1 once slot 1.16.1 is merged in. A device running an earlier
 # release of this fork offers the new one under System -> Check for Updates.
+# Only main is released, once the fork's tests and the lint pass on it.
 on:
   workflow_dispatch:
     inputs:
@@ -33,6 +34,10 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -eu
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases are made from main, not $GITHUB_REF: every device would take this branch as its update"
+            exit 1
+          fi
           if ! printf '%s' "$VERSION" | grep -Eqx '[0-9]+(\.[0-9]+){2,3}'; then
             echo "::error::$VERSION is not numbers with dots, as in 1.16.0.1: a device would never offer it"
             exit 1
@@ -52,27 +57,14 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+  # Only what this fork adds: slot itself is tested upstream before it is released.
   checks:
-    name: PICO-8 tests
     needs: version
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
+    uses: ./.github/workflows/fork-tests.yml
 
-      - name: Install ALSA and udev headers
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
-
-      - uses: Swatinem/rust-cache@v2
-
-      # Only what this fork adds: slot itself is tested upstream before it is released.
-      - name: Test PICO-8 and the fork's updater
-        env:
-          SLOT_SILENT: '1'
-        run: >-
-          cargo test --no-fail-fast
-          -p slot --test pico8 --test pico8_menu --test pico8_hud --test fake08 --test update
-          -p slot-ui --test cart --test board
-          -p slot-store --test platform
+  lint:
+    needs: version
+    uses: ./.github/workflows/lint.yml
 
   build:
     name: card tree
@@ -151,7 +143,7 @@ jobs:
 
   publish:
     name: release
-    needs: [version, checks, build, ports]
+    needs: [version, checks, lint, build, ports]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -175,6 +167,10 @@ jobs:
         with:
           name: ports-runtime.zip
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: ports-runtime-sources.tar
+
       - name: Write the notes and versions.json
         run: |
           set -eu
@@ -196,4 +192,6 @@ jobs:
           sha256sum -c ports-runtime.zip.sha256
           gh release create "$TAG" "$ZIP" ports-runtime.zip ports-runtime.zip.sha256 versions.json --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --draft
+          # The source of ports-runtime.zip, which its licenses/SOURCES.txt points to.
+          gh release upload "$TAG" ports-runtime-sources.tar --repo "$GITHUB_REPOSITORY"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
