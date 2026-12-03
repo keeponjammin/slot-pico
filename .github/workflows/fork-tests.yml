@@ -1,0 +1,70 @@
+name: fork tests
+
+# The tests of what this fork adds or changes: PICO-8, Ports, the floppy, the
+# boot screen, the updater, and the upstream tests the fork had to touch.
+# slot itself is tested upstream before it is released, and this fork has no
+# macOS runner, so the rest of slot's suite is not run here. Runs on pull
+# requests and on main, and for every release (release.yml calls it), so the
+# list below is the only one there is.
+#
+# A test file the fork adds or changes goes in here too:
+#   git diff --stat 8fbc608 HEAD -- 'crates/*/tests/*.rs'
+# The macOS-only render tests (#![cfg(target_os = "macos")]) compile to
+# nothing on Linux and are left out.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: fork tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install ALSA and udev headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test what the fork adds
+        env:
+          SLOT_SILENT: '1'
+        run: |
+          status=0
+          cargo test --no-fail-fast -p slot \
+            --test app --test boot_screen --test core_options --test core_picker --test fake08 \
+            --test header_index_boot --test in_game_menu --test pico8 --test pico8_core --test pico8_hud \
+            --test pico8_menu --test ports --test scale --test server_carts --test studio_faces \
+            --test studio_print --test studio_state --test studio_view --test update || status=1
+          cargo test --no-fail-fast -p slot-ui \
+            --test board --test cart --test chrome --test floppy --test quick_menu --test toast || status=1
+          cargo test --no-fail-fast -p slot-store --test core --test platform || status=1
+          exit "$status"
+
+      # The RG DS+ build lists its platforms and cores differently, and the
+      # fork changed what those lists hold.
+      - name: Test the RG DS+ lists
+        if: ${{ !cancelled() }}
+        env:
+          SLOT_SILENT: '1'
+        run: |
+          status=0
+          cargo test --no-fail-fast -p slot-ui --features nds --test chrome --test quick_menu || status=1
+          cargo test --no-fail-fast -p slot-store --features nds --test core --test platform || status=1
+          exit "$status"
+
+      - name: Test the card's scripts
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          for t in card/test-*.sh; do
+            sh "$t" || status=1
+          done
+          exit "$status"
