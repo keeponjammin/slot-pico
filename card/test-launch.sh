@@ -217,6 +217,27 @@ SLOT_ROOT="$TMP/card" AGS_RUN="$TMP/run" AGS_SPLASH="$TMP/splash" AGS_HOLD=0 \
 [ ! -e "$TMP/run/slot.next" ] || fail "the hand-off was left behind"
 
 setup
+rm -f "$TMP/count"
+{
+	echo '#!/bin/sh'
+	printf 'n=$(( $(cat "%s" 2>/dev/null || echo 0) + 1 ))\n' "$TMP/count"
+	printf 'echo "$n" > "%s"\n' "$TMP/count"
+	echo '[ "$n" -le 2 ] && for i in 1 2 3 4 5 6 7 8 9 10; do echo "a line of a long run"; done'
+	echo 'echo "run $n"'
+	printf 'case "$n" in 1|3) printf "pico8\\nsplore\\n" > "%s" ;; esac\n' "$TMP/run/slot.next"
+	echo 'exit 0'
+} > "$TMP/chatty"
+chmod 755 "$TMP/chatty"
+SLOT_ROOT="$TMP/card" AGS_RUN="$TMP/run" AGS_SPLASH="$TMP/splash" AGS_HOLD=0 AGS_LOG_MAX=100 \
+	AGS_LOADER="$TMP/chatty" AGS_SYNC="$TMP/sync" sh "$SCRIPT" 2>/dev/null || true
+[ "$(cat "$TMP/count")" = 5 ] || fail "the capped session did not run slot, PICO-8, slot, PICO-8, slot"
+[ "$(cat "$TMP/card/Logs/slot.log")" = "$(printf 'run 3\nrun 5')" ] \
+	|| fail "a slot.log past its cap did not start again, or a small one did not carry on: $(cat "$TMP/card/Logs/slot.log")"
+[ "$(cat "$TMP/card/Logs/pico8.log")" = "run 4" ] \
+	|| fail "a pico8.log past its cap did not start again: $(cat "$TMP/card/Logs/pico8.log")"
+grep -q "slot.log passed 100 bytes" "$TMP/card/Logs/slot-session.log" || fail "the session log does not say slot.log started again"
+
+setup
 rm -f "$TMP/calls.log"
 printf 'pico8\nsplore\n' > "$TMP/run/slot.next"
 SLOT_ROOT="$TMP/card" AGS_RUN="$TMP/run" AGS_SPLASH="$TMP/splash" AGS_HOLD=0 \
