@@ -4217,7 +4217,7 @@ impl App {
             Platform::Nds => self.state.scale_gba,
             Platform::Gb => self.state.scale_gb,
             Platform::Gbc => self.state.scale_gbc,
-            Platform::Pico8 => self.state.scale_pico8,
+            Platform::Pico8 => self.state.pico8.scale,
             // A port scales itself; slot never draws its picture.
             Platform::Ports => Scale::default(),
         }
@@ -4373,7 +4373,7 @@ impl App {
             Platform::Nds => self.state.scale_gba = to,
             Platform::Gb => self.state.scale_gb = to,
             Platform::Gbc => self.state.scale_gbc = to,
-            Platform::Pico8 => self.state.scale_pico8 = to,
+            Platform::Pico8 => self.state.pico8.scale = to,
             Platform::Ports => {}
         }
     }
@@ -5037,7 +5037,7 @@ impl App {
             Platform::Nds => Shader::Off,
             Platform::Gb => self.state.shader_gb,
             Platform::Gbc => self.state.shader_gbc,
-            Platform::Pico8 => self.state.shader_pico8,
+            Platform::Pico8 => self.state.pico8.shader,
             Platform::Ports => Shader::Off,
         }
     }
@@ -7119,7 +7119,7 @@ impl App {
             Platform::Nds => (&mut self.state.shader_gba, gba_shaders),
             Platform::Gb => (&mut self.state.shader_gb, &Shader::GB[..]),
             Platform::Gbc => (&mut self.state.shader_gbc, &Shader::GB[..]),
-            Platform::Pico8 => (&mut self.state.shader_pico8, &Shader::PICO8[..]),
+            Platform::Pico8 => (&mut self.state.pico8.shader, &Shader::PICO8[..]),
             // A port draws its own screen: slot has no shader for it.
             Platform::Ports => return,
         };
@@ -11502,7 +11502,7 @@ impl App {
     /// The core a cart of `platform` plays on when none was picked for the cart itself.
     pub fn default_core(&self, platform: Platform) -> Core {
         match platform {
-            Platform::Pico8 => self.state.pico8_core,
+            Platform::Pico8 => self.state.pico8.core,
             _ => self.state.gb_core,
         }
     }

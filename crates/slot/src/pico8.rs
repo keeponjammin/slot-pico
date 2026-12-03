@@ -2204,7 +2204,7 @@ mod runner {
             Some(s) => {
                 s.set_volume(crate::pico8_hud::output_volume(&state, headphones));
                 s.set_gain(crate::pico8_hud::screen_gain(&state));
-                s.set_shader(state.shader_pico8);
+                s.set_shader(state.pico8.shader);
                 256
             }
             None => volume(&state, headphones),
@@ -2707,8 +2707,8 @@ mod runner {
                         o.set_status(platform.battery(), state.battery_display, &clock_text(state));
                         // PICO-8's own screen, for showing a change of look
                         // under the menu at once rather than on resuming.
-                        o.set_screen(shared.and_then(Shared::screen), state.shader_pico8);
-                        o.set_shader(state.shader_pico8);
+                        o.set_screen(shared.and_then(Shared::screen), state.pico8.shader);
+                        o.set_shader(state.pico8.shader);
                         let ready = asked.elapsed();
                         if let Some(row) = menu.row() {
                             o.show(row, &hidden);
@@ -2724,16 +2724,16 @@ mod runner {
                         }
                     }
                     Step::Shader(right) => {
-                        state.shader_pico8 =
-                            crate::pico8_menu::next_shader(state.shader_pico8, right);
-                        eprintln!("slot: pico8: menu: shader {}", state.shader_pico8.name());
+                        state.pico8.shader =
+                            crate::pico8_menu::next_shader(state.pico8.shader, right);
+                        eprintln!("slot: pico8: menu: shader {}", state.pico8.shader.name());
                         // The shim draws the new look as soon as PICO-8 carries on.
                         if let Some(s) = shared {
-                            s.set_shader(state.shader_pico8);
+                            s.set_shader(state.pico8.shader);
                         }
                         unsaved = Some(now);
                         if let (Some(o), Some(row)) = (overlay.as_mut(), menu.row()) {
-                            o.set_shader(state.shader_pico8);
+                            o.set_shader(state.pico8.shader);
                             o.draw(row, &hidden);
                         }
                     }

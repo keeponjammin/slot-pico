@@ -20,6 +20,7 @@ pub mod ini;
 #[cfg(feature = "nds")]
 mod nds_header;
 pub mod overlay;
+mod pico8_state;
 mod platform;
 mod ring;
 mod scan;
@@ -53,6 +54,7 @@ pub use guides::{
 #[cfg(feature = "nds")]
 pub use nds_header::{read_banner, NdsBanner};
 pub use overlay::{overlay_entries, OverlayEntry, OverlayPart};
+pub use pico8_state::Pico8Settings;
 pub use platform::Platform;
 pub use ring::{is_stamp, StateEntry, StateRing, RING_MAX};
 pub use scan::{

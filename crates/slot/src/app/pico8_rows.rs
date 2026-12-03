@@ -49,9 +49,9 @@ impl App {
     /// The values of the rows only PICO-8 has.
     pub(super) fn pico8_quick_value(&self, row: QuickRow) -> Option<QuickValue> {
         match row {
-            QuickRow::Pico8Shader => Some(shader_value(self.state.shader_pico8)),
+            QuickRow::Pico8Shader => Some(shader_value(self.state.pico8.shader)),
             QuickRow::Pico8Scale => Some(scale_value(self.resolved_scale(Platform::Pico8))),
-            QuickRow::Pico8Core => Some(match self.state.pico8_core {
+            QuickRow::Pico8Core => Some(match self.state.pico8.core {
                 Core::Pico8 => QuickValue::Pico8,
                 _ => QuickValue::Fake08,
             }),
@@ -66,7 +66,7 @@ impl App {
                 self.cycle_scale(Platform::Pico8, right);
             }
             QuickRow::Pico8Core => {
-                let to = match self.state.pico8_core {
+                let to = match self.state.pico8.core {
                     Core::Pico8 => Core::Fake08,
                     _ => Core::Pico8,
                 };
@@ -76,15 +76,15 @@ impl App {
                     self.refuse();
                     return true;
                 }
-                self.state.pico8_core = to;
+                self.state.pico8.core = to;
             }
             QuickRow::Pico8Shader => {
                 let s = &mut self.state;
-                let to = s.shader_pico8.step(&Shader::PICO8, right);
-                if to == s.shader_pico8 {
+                let to = s.pico8.shader.step(&Shader::PICO8, right);
+                if to == s.pico8.shader {
                     return true;
                 }
-                s.shader_pico8 = to;
+                s.pico8.shader = to;
             }
             _ => return false,
         }

@@ -984,12 +984,12 @@ fn pico8_keeps_its_own_screen_settings_apart_from_the_game_boy_colors() {
     let mut state = slot_store::read_slot_state(d.path());
     state.shader_gbc = slot_store::Shader::Lcd3x;
     state.scale_gbc = slot_store::Scale::Fit;
-    state.shader_pico8 = slot_store::Shader::Shimmerless;
-    state.scale_pico8 = slot_store::Scale::Fit;
+    state.pico8.shader = slot_store::Shader::Shimmerless;
+    state.pico8.scale = slot_store::Scale::Fit;
     slot_store::write_slot_state(d.path(), &state).unwrap();
     let back = slot_store::read_slot_state(d.path());
-    assert_eq!(back.shader_pico8, slot_store::Shader::Shimmerless);
-    assert_eq!(back.scale_pico8, slot_store::Scale::Fit);
+    assert_eq!(back.pico8.shader, slot_store::Shader::Shimmerless);
+    assert_eq!(back.pico8.scale, slot_store::Scale::Fit);
     assert_eq!(back.shader_gbc, slot_store::Shader::Lcd3x);
     let a = App::boot(d.path());
     assert_ne!(
@@ -1774,11 +1774,11 @@ fn the_crt_look_is_pico8s_own_and_is_kept() {
     let d = TempDir::new().unwrap();
     slot::root::ensure(d.path());
     let mut state = slot_store::read_slot_state(d.path());
-    state.shader_pico8 = Shader::Crt;
+    state.pico8.shader = Shader::Crt;
     state.shader_gb = Shader::Crt;
     slot_store::write_slot_state(d.path(), &state).unwrap();
     let back = slot_store::read_slot_state(d.path());
-    assert_eq!(back.shader_pico8, Shader::Crt);
+    assert_eq!(back.pico8.shader, Shader::Crt);
     assert_ne!(back.shader_gb, Shader::Crt, "the Game Boy has no CRT look");
 }
 
@@ -1787,7 +1787,7 @@ fn a_cart_on_fake08_gets_the_crt_look_too() {
     let d = TempDir::new().unwrap();
     slot::root::ensure(d.path());
     let mut state = slot_store::read_slot_state(d.path());
-    state.shader_pico8 = slot_store::Shader::Crt;
+    state.pico8.shader = slot_store::Shader::Crt;
     state.shader_gba = slot_store::Shader::Grid;
     slot_store::write_slot_state(d.path(), &state).unwrap();
     let (a, _turn) = playing_on_fake08(d.path());
@@ -1806,20 +1806,20 @@ fn glass_is_pico8s_own_and_transparent_the_game_boys() {
     let d = TempDir::new().unwrap();
     slot::root::ensure(d.path());
     let mut state = slot_store::read_slot_state(d.path());
-    state.shader_pico8 = Shader::Glass;
+    state.pico8.shader = Shader::Glass;
     state.shader_gb = Shader::Transparent;
     state.shader_gbc = Shader::Transparent;
     slot_store::write_slot_state(d.path(), &state).unwrap();
     let back = slot_store::read_slot_state(d.path());
-    assert_eq!(back.shader_pico8, Shader::Glass);
+    assert_eq!(back.pico8.shader, Shader::Glass);
     assert_eq!(back.shader_gb, Shader::Transparent);
     assert_eq!(back.shader_gbc, Shader::Transparent);
-    state.shader_pico8 = Shader::Transparent;
+    state.pico8.shader = Shader::Transparent;
     state.shader_gb = Shader::Glass;
     slot_store::write_slot_state(d.path(), &state).unwrap();
     let back = slot_store::read_slot_state(d.path());
     assert_ne!(
-        back.shader_pico8,
+        back.pico8.shader,
         Shader::Transparent,
         "PICO-8 has no Transparent"
     );
@@ -1831,7 +1831,7 @@ fn a_cart_on_fake08_gets_glass() {
     let d = TempDir::new().unwrap();
     slot::root::ensure(d.path());
     let mut state = slot_store::read_slot_state(d.path());
-    state.shader_pico8 = slot_store::Shader::Glass;
+    state.pico8.shader = slot_store::Shader::Glass;
     slot_store::write_slot_state(d.path(), &state).unwrap();
     let (a, _turn) = playing_on_fake08(d.path());
     assert_eq!(a.screen_shader(), slot_store::Shader::Glass);
