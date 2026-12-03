@@ -63,6 +63,7 @@ uniform sampler2D u_game;
 uniform sampler2D u_paper;
 uniform sampler2D u_glow;
 uniform sampler2D u_trail;
+uniform sampler2D u_mask;
 uniform vec2 u_src;
 uniform vec4 u_uv;
 uniform float u_bright;
@@ -157,12 +158,68 @@ vec3 circuit_bright_at(vec2 at) {
     vec2 hi = u_pic.zw - 0.5 / u_src;
     return max(texture2D(u_game, clamp(at, lo, hi)).rgb - circuit_threshold, 0.0);
 }
+// Tube, after the CRT of Super Win the Game: CRTSim by J. Kyle Pittman, CC0. The game texture
+// here is CRTSim's composite (tube.rs), and u_glow its bloom. The tube is a sphere of
+// `tube_radius` (the picture's half height is 1), seen from CRTSim's camera, its corners rounded
+// and its rim dimmed as CRTSim's screen mesh, all of it much flatter than CRTSim's own; the
+// picture keeps all of PICO-8's pixels. cores/pico8-sdl/sdl_init.c draws the same for the
+// owner's PICO-8.
+const float tube_radius = 16.0;
+const float tube_view = 7.595754;
+const float tube_barrel = -0.015;
+const float tube_fit = 1.003764;
+const float tube_corner = 0.04;
+const float tube_rim = 40.0;
+const float tube_dimming = 0.5;
+const float tube_satur = 1.35;
+const float tube_mask = 0.45;
+const vec3 tube_light = vec3(-10.0, -5.0, 10.0);
+const float tube_margin = 1.5;
+const float tube_bloom = 0.25;
+// How far the tube bulges towards the camera at `q`.
+float tube_depth(vec2 q) {
+    return tube_radius - sqrt(tube_radius * tube_radius - dot(q, q));
+}
 void main() {
     vec2 uv = u_uv.xy + v_uv * u_uv.zw;
     vec2 f = fract(uv * u_src);
     vec3 c = texture2D(u_game, uv).rgb;
     bool inside = all(greaterThanEqual(uv, u_pic.xy)) && all(lessThan(uv, u_pic.zw));
     if (!inside) {
+    } else if (u_mode > 10.5) {
+        vec2 size = u_pic.zw - u_pic.xy;
+        // Where the camera looks through the picture, then where it meets the bulging glass.
+        vec2 q = 1.0 - 2.0 * (uv - u_pic.xy) / size;
+        vec2 p = q * (1.0 + tube_depth(q) / tube_view);
+        p = q * (1.0 + tube_depth(p) / tube_view);
+        vec2 s = 0.5 - 0.5 * p;
+        vec2 d = abs(s - 0.5) - (0.5 - tube_corner);
+        float sd = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - tube_corner;
+        // The glass's edge, smoothed over one screen pixel.
+        float px = u_uv.z / (size.x * u_rect.z * u_fbo.x);
+        float glass = 1.0 - smoothstep(-px, px, sd);
+        vec3 pos = vec3(tube_depth(p), p);
+        vec3 n = normalize(vec3(pos.x - tube_radius, p));
+        vec3 cam = normalize(vec3(-tube_view, 0.0, 0.0) - pos);
+        vec3 l = normalize(tube_light - pos);
+        vec3 lit = vec3(0.175, 0.15, 0.2) * clamp(dot(n, l), 0.0, 1.0) * 0.5;
+        lit += vec3(0.25) * pow(clamp(dot(n, normalize(l + cam)), 0.0, 1.0), 50.0) * 0.35;
+        float fres = 1.0 - dot(cam, n);
+        lit += vec3(0.45, 0.4, 0.5) * fres * fres;
+        // The shadow mask lies on the glass; the picture behind it bends a little.
+        vec3 m = texture2D(u_mask, s * size * u_src * vec2(0.5, 1.0)).rgb + tube_mask;
+        vec2 o = (s - 0.5) * tube_fit;
+        o = o + o * (tube_barrel * dot(o, o)) + 0.5;
+        bool shown = all(greaterThanEqual(o, vec2(0.0))) && all(lessThanEqual(o, vec2(1.0)));
+        // Held to the picture's own pixels, as the owner's PICO-8's texture is.
+        vec2 at = clamp(u_pic.xy + o * size, u_pic.xy + 0.5 / u_src, u_pic.zw - 0.5 / u_src);
+        vec3 e = shown ? texture2D(u_game, at).rgb * m : vec3(0.0);
+        e = mix(vec3(dot(e, vec3(0.299, 0.587, 0.114))), e, tube_satur);
+        vec3 k = (lit + e) * mix(1.0, 1.0 - 0.5 * exp(tube_rim * sd), tube_dimming);
+        // CRTSim's bloom raises its brightness to the power 2, keeping its colour.
+        vec3 b = texture2D(u_glow, (o - 0.5) / tube_margin + 0.5).rgb;
+        k += b * dot(b, vec3(0.299, 0.587, 0.114)) * tube_bloom;
+        c = clamp(k, 0.0, 1.0) * glass;
     } else if (u_mode > 9.5) {
         // The line, averaged over the screen pixel, `foot` rows tall, so it neither flickers
         // nor vanishes when PICO-8 is scaled by a small or an uneven number.
@@ -553,6 +610,112 @@ void main() {
     vec3 now = texture2D(u_tex, v_uv).rgb;
     vec3 was = texture2D(u_prev, v_uv).rgb;
     FRAG_COLOR = vec4(max(now, was * u_keep - 0.5 / 255.0), 1.0);
+}
+"#;
+
+/// The Tube look's composite (see tube.rs), CRTSim's composite.fx for the picture `u_pic` of
+/// the game texture. NTSC's colour fringes: where a pixel differs from its neighbours across,
+/// half of one of its colours (green, red, blue, along diagonals turning each frame) takes
+/// after them. A ring of sharpening across the row. Then the composite before it (`u_keep` 1),
+/// smeared across, keeps each colour at least that bright, red longest. The half step it loses
+/// each frame lets it fade all the way out in eight bits.
+pub const TUBE_FRAG: &str = r#"
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D u_tex;
+uniform sampler2D u_prev;
+uniform vec2 u_src;
+uniform vec4 u_pic;
+uniform float u_parity;
+uniform float u_keep;
+varying vec2 v_uv;
+const float sharp = 0.8;
+const vec3 persist = vec3(0.7, 0.525, 0.42);
+const float bleed = 0.5;
+const float artifacts = 0.5;
+vec3 at(float k) {
+    vec2 lo = u_pic.xy + 0.5 / u_src;
+    vec2 hi = u_pic.zw - 0.5 / u_src;
+    return texture2D(u_tex, clamp(v_uv + vec2(k / u_src.x, 0.0), lo, hi)).rgb;
+}
+float luma(vec3 c) {
+    return dot(c, vec3(0.299, 0.587, 0.114));
+}
+void main() {
+    if (any(lessThan(v_uv, u_pic.xy)) || any(greaterThanEqual(v_uv, u_pic.zw))) {
+        FRAG_COLOR = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    vec2 p = floor((v_uv - u_pic.xy) * u_src);
+    float k = mod(p.x - p.y + 1.0 - u_parity, 3.0);
+    vec3 fringe = k < 0.5 ? vec3(0.0, 1.0, 0.0) : (k < 1.5 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0));
+    vec3 cl = at(-1.0);
+    vec3 cc = at(0.0);
+    vec3 cr = at(1.0);
+    vec3 c = clamp(cc + ((cl - cc) + (cr - cc)) * fringe * artifacts, 0.0, 1.0);
+    float b = luma(c);
+    float ring = (2.0 * b - luma(cl) - luma(cr))
+        - 0.3162277 * (2.0 * b - luma(at(-2.0)) - luma(at(2.0)))
+        + 0.1 * (2.0 * b - luma(at(-3.0)) - luma(at(3.0)));
+    c = clamp(c + ring * sharp * mix(vec3(1.0), fringe, artifacts), 0.0, 1.0);
+    vec2 dx = vec2(1.0 / u_src.x, 0.0);
+    vec3 was = texture2D(u_prev, v_uv).rgb
+        + (texture2D(u_prev, v_uv - dx).rgb + texture2D(u_prev, v_uv + dx).rgb) * bleed;
+    c = max(c, persist * (u_keep / (1.0 + 2.0 * bleed)) * was - 0.5 / 255.0);
+    FRAG_COLOR = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+"#;
+
+/// The Tube look's bloom (see tube.rs), CRTSim's post.fx made at the picture's own scale: seven
+/// reads over a small disc, down (`u_up` 0) from the composite into a texture a half again
+/// bigger than the picture `u_pic`, at the shadow mask's mean brightness and the tube's
+/// saturation, then across (`u_up` 1) that.
+pub const TUBE_BLOOM_FRAG: &str = r#"
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D u_tex;
+uniform vec4 u_pic;
+uniform vec2 u_src;
+uniform float u_up;
+varying vec2 v_uv;
+const float spread = 0.025;
+const float margin = 1.5;
+const float mask_mean = 0.86;
+const float satur = 1.35;
+vec2 disc(int i) {
+    if (i == 0) return vec2(0.0, 0.0);
+    if (i == 1) return vec2(0.0, 1.0);
+    if (i == 2) return vec2(0.0, -1.0);
+    if (i == 3) return vec2(-0.866025, 0.5);
+    if (i == 4) return vec2(-0.866025, -0.5);
+    if (i == 5) return vec2(0.866025, 0.5);
+    return vec2(0.866025, -0.5);
+}
+void main() {
+    vec3 s = vec3(0.0);
+    for (int i = 0; i < 7; i++) {
+        vec2 o = disc(i);
+        if (u_up > 0.5) {
+            s += texture2D(u_tex, v_uv + o.yx * (spread / margin)).rgb;
+        } else {
+            vec2 a = (v_uv - 0.5) * margin + 0.5 + o * spread;
+            bool on = all(greaterThanEqual(a, vec2(0.0))) && all(lessThanEqual(a, vec2(1.0)));
+            vec2 at = clamp(u_pic.xy + a * (u_pic.zw - u_pic.xy), u_pic.xy + 0.5 / u_src, u_pic.zw - 0.5 / u_src);
+            s += on ? texture2D(u_tex, at).rgb : vec3(0.0);
+        }
+    }
+    s /= 7.0;
+    if (u_up < 0.5) {
+        s *= mask_mean;
+        s = mix(vec3(dot(s, vec3(0.299, 0.587, 0.114))), s, satur);
+    }
+    FRAG_COLOR = vec4(clamp(s, 0.0, 1.0), 1.0);
 }
 "#;
 

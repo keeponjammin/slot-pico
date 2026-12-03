@@ -27,6 +27,9 @@ pub enum ScreenEffect {
     /// PICO-8 as Short Circuit by l'indecis shows it: thin lines between the rows, a reddish
     /// halo, a short afterglow and punchy colours.
     Circuit,
+    /// PICO-8 on the CRT of Super Win the Game (CRTSim, CC0), its tube much flatter: colour
+    /// fringes, a shadow mask, a short glow behind what moves, bloom and light on the glass.
+    Tube,
 }
 
 impl ScreenEffect {
@@ -64,8 +67,10 @@ mod tests {
         assert_eq!(ScreenEffect::Transparent.mode(), 8.0);
         assert_eq!(ScreenEffect::Glass.mode(), 9.0);
         assert_eq!(ScreenEffect::Circuit.mode(), 10.0);
+        assert_eq!(ScreenEffect::Tube.mode(), 11.0);
         assert!(crate::shaders::GAME_FRAG.contains("u_mode > 7.5"));
         assert!(crate::shaders::GAME_FRAG.contains("u_mode > 8.5"));
         assert!(crate::shaders::GAME_FRAG.contains("u_mode > 9.5"));
+        assert!(crate::shaders::GAME_FRAG.contains("u_mode > 10.5"));
     }
 }

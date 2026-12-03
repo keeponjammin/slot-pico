@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A new Circuit shader for PICO-8, on fake-08 and on your own PICO-8 alike. It is the look of [Short Circuit](https://store.steampowered.com/app/5533510/), the PICO-8 game by l'indecis, who kindly let slot use it: a thin soft line between the rows, a warm, reddish halo around everything bright, a short afterglow behind whatever moves, punchy colours and a faint glare at the top left of the glass. Sprites a game flickers on and off hold steadier under the afterglow. Pick it under Settings → Screen → PICO-8 → Shader, or from the menu while you play.
+- A new Tube shader for PICO-8, on fake-08 and on your own PICO-8 alike. It is the CRT of [Super Win the Game](https://store.steampowered.com/app/310700/), which J. Kyle Pittman of Minor Key Games gave away for anyone to use, made light enough for a handheld: an old TV's colour fringes and soft phosphor dots, a short afterglow that keeps red longest, a gentle bloom, and glass that bulges just a little, with rounded corners and a soft light from the top left. The curve is far gentler than the game's own, and every one of PICO-8's pixels stays on screen. Pick it under Settings → Screen → PICO-8 → Shader, or from the menu while you play.
 
 ## [1.16.0.12]
 

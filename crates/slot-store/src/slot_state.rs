@@ -578,6 +578,9 @@ pub enum Shader {
     /// PICO-8 as Short Circuit by l'indecis shows it: thin lines between the rows, a reddish
     /// halo around everything bright, a short afterglow and punchy colours.
     Circuit,
+    /// PICO-8 on the CRT of Super Win the Game (CRTSim by J. Kyle Pittman, CC0), its tube much
+    /// flatter: colour fringes, a shadow mask, a short glow behind what moves and bloom.
+    Tube,
 }
 
 impl Shader {
@@ -610,6 +613,7 @@ impl Shader {
             Shader::Transparent => "transparent",
             Shader::Glass => "glass",
             Shader::Circuit => "circuit",
+            Shader::Tube => "tube",
         }
     }
 
@@ -625,6 +629,7 @@ impl Shader {
             Shader::Transparent,
             Shader::Glass,
             Shader::Circuit,
+            Shader::Tube,
         ]
         .into_iter()
         .find(|s| s.name() == name)

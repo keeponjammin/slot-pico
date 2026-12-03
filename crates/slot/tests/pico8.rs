@@ -1857,6 +1857,36 @@ fn a_cart_on_fake08_gets_circuit() {
 }
 
 #[test]
+fn tube_is_pico8s_own() {
+    use slot_store::Shader;
+    assert!(Shader::PICO8.contains(&Shader::Tube));
+    assert!(!Shader::GB.contains(&Shader::Tube));
+    assert!(!Shader::GBA.contains(&Shader::Tube));
+    assert_eq!(Shader::parse("tube"), Some(Shader::Tube));
+    let d = TempDir::new().unwrap();
+    slot::root::ensure(d.path());
+    let mut state = slot_store::read_slot_state(d.path());
+    state.pico8.shader = Shader::Tube;
+    state.shader_gb = Shader::Tube;
+    slot_store::write_slot_state(d.path(), &state).unwrap();
+    let back = slot_store::read_slot_state(d.path());
+    assert_eq!(back.pico8.shader, Shader::Tube);
+    assert_ne!(back.shader_gb, Shader::Tube, "the Game Boy has no Tube");
+}
+
+#[test]
+fn a_cart_on_fake08_gets_tube() {
+    let d = TempDir::new().unwrap();
+    slot::root::ensure(d.path());
+    let mut state = slot_store::read_slot_state(d.path());
+    state.pico8.shader = slot_store::Shader::Tube;
+    slot_store::write_slot_state(d.path(), &state).unwrap();
+    let (a, _turn) = playing_on_fake08(d.path());
+    assert_eq!(a.screen_shader(), slot_store::Shader::Tube);
+    assert_eq!(a.screen_effect(), slot_gfx::ScreenEffect::Tube);
+}
+
+#[test]
 fn a_cart_on_fake08_gets_glass() {
     let d = TempDir::new().unwrap();
     slot::root::ensure(d.path());

@@ -19,4 +19,13 @@ cores/pico8-sdl/sdl_init.c, is after the screen filter of Short Circuit, a PICO-
 game by l'indecis, and slot uses it with their permission. It takes that filter's
 own look: its scanlines, red-tinted halo, afterglow, colour grade and glare.
 
+Tube, PICO-8's shader in crates/slot-gfx (GAME_FRAG, TUBE_FRAG, TUBE_BLOOM_FRAG
+and tube.rs) and in cores/pico8-sdl/sdl_init.c, is after CRTSim, the CRT of
+Super Win the Game by J. Kyle Pittman (Minor Key Games),
+https://github.com/MinorKeyGames/CRTSim, which its author dedicated to the public
+domain under CC0 1.0 Universal. Changes: one pass draws the screen's glass as a
+sphere, much flatter than CRTSim's screen mesh, instead of the mesh itself; the
+composite, bloom and shadow mask are made at PICO-8's own size, and the mask is
+drawn from a formula fitted to CRTSim's mask.bmp rather than taken from it.
+
 slot itself is GNU General Public License version 3 or later, which these licenses permit.

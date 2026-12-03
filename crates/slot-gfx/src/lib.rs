@@ -32,6 +32,7 @@ mod quad;
 mod shaders;
 mod surface;
 mod trail;
+mod tube;
 
 pub use bezel::{bezel_column, framed, game_rect, hole_on_top, lifted_rect, screen_rect};
 pub use draw::{paper_bounds, paper_flap_shows, Draw, TexId};

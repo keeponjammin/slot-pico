@@ -6,6 +6,7 @@ use crate::quad::Quad;
 use crate::shaders::{GAME_FRAG, RECT_VERT};
 use crate::surface::{GfxError, OUT_H, OUT_W};
 use crate::trail::Trail;
+use crate::tube::Tube;
 
 pub const SCALE: u32 = 3;
 pub const SRC_W: u32 = OUT_W / SCALE;
@@ -27,6 +28,8 @@ pub struct GamePass {
     glow: Glow,
     /// The Circuit look's afterglow, kept only while the effect is `Circuit`.
     trail: Trail,
+    /// The Tube look's composite and bloom, kept only while the effect is `Tube`.
+    tube: Tube,
     u_rect: gl::types::GLint,
     u_bright: gl::types::GLint,
     u_uv: gl::types::GLint,
@@ -83,6 +86,7 @@ impl GamePass {
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_paper"), 1);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_glow"), 2);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_trail"), 3);
+            gl::Uniform1i(crate::gl::uniform_location(prog, "u_mask"), 4);
             u_mode = crate::gl::uniform_location(prog, "u_mode");
             u_paper_size = crate::gl::uniform_location(prog, "u_paper_size");
             u_fbo = crate::gl::uniform_location(prog, "u_fbo");
@@ -99,6 +103,7 @@ impl GamePass {
             ghost: Ghost::new()?,
             glow: Glow::new()?,
             trail: Trail::new()?,
+            tube: Tube::new()?,
             u_rect,
             u_bright,
             u_uv,
@@ -180,6 +185,7 @@ impl GamePass {
         if effect != self.effect {
             self.glow.reset();
             self.trail.reset();
+            self.tube.reset();
         }
         self.effect = effect;
     }
@@ -213,6 +219,7 @@ impl GamePass {
         self.ghost.reset();
         self.glow.reset();
         self.trail.reset();
+        self.tube.reset();
         let (game, last) = (self.game[self.at], self.game[1 - self.at]);
         match (self.blend, self.held) {
             (_, 0) | (FrameBlend::Off, _) => {}
@@ -283,6 +290,9 @@ impl GamePass {
         if self.effect == ScreenEffect::Circuit {
             self.trail.take(self.shown(), quad);
         }
+        if self.effect == ScreenEffect::Tube {
+            self.tube.take(self.shown(), self.pic, quad);
+        }
     }
 
     fn shown(&self) -> gl::types::GLuint {
@@ -325,9 +335,11 @@ impl GamePass {
         self.effect = effect;
         // The glow is kept by texture name, and this one's pixels change under its name.
         self.glow.reset();
+        self.tube.reset();
         // Nor does it have an afterglow: `tex` itself adds none.
         self.draw_source(tex, tex, quad, src, FULL);
         self.glow.reset();
+        self.tube.reset();
         (self.fills, self.bottom, self.pic, self.effect) = kept;
     }
 
@@ -355,6 +367,14 @@ impl GamePass {
         // Blurred at upload, so this only blurs for a still or straight after a change of
         // effect. It binds its own program, so it goes before this pass's uniforms.
         let glow = (self.effect == ScreenEffect::Crt).then(|| self.glow.of(tex, quad));
+        // The Tube look draws its composite, with its bloom where the glow goes.
+        let (tex, glow) = match self.effect {
+            ScreenEffect::Tube => {
+                let (comp, bloom) = self.tube.of(tex, self.pic, quad);
+                (comp, Some(bloom))
+            }
+            _ => (tex, glow),
+        };
         unsafe {
             gl::UseProgram(self.prog);
             gl::Uniform4f(self.u_rect, x, y, w, h);
@@ -378,6 +398,10 @@ impl GamePass {
             if self.effect == ScreenEffect::Circuit {
                 gl::ActiveTexture(gl::TEXTURE3);
                 gl::BindTexture(gl::TEXTURE_2D, trail);
+            }
+            if self.effect == ScreenEffect::Tube {
+                gl::ActiveTexture(gl::TEXTURE4);
+                gl::BindTexture(gl::TEXTURE_2D, self.tube.mask());
             }
             gl::ActiveTexture(gl::TEXTURE1);
             gl::BindTexture(gl::TEXTURE_2D, self.paper);

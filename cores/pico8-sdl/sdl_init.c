@@ -21,7 +21,7 @@
  * - SDL_RenderCopy: what PICO-8 draws is tinted by slot's blue light and
  *   dim gain, as slot's compositor tints every frame of its own games.
  *   With one of slot's shaders chosen for PICO-8 (CRT, Grid, Shimmerless,
- *   Glass or Circuit), the shim draws PICO-8's screen itself instead, as slot's
+ *   Glass, Circuit or Tube), the shim draws PICO-8's screen itself instead, as slot's
  *   compositor draws fake-08's (see "the CRT look" below).
  * - SDL_RenderPresent: while slot shows its HUD, the strip it drew is laid
  *   over the top of each frame. PICO-8 only redraws pixels that change, so
@@ -109,6 +109,7 @@ struct hud {
 #define SHADER_SHIMMERLESS 3u
 #define SHADER_GLASS 4u
 #define SHADER_CIRCUIT 5u
+#define SHADER_TUBE 6u
 
 #define GAIN_ONE 65535u
 
@@ -348,6 +349,9 @@ typedef char GLchar;
 #define GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING 0x889F
 
 #define GL_TEXTURE1 0x84C1
+#define GL_TEXTURE2 0x84C2
+#define GL_REPEAT 0x2901
+#define GL_LINEAR_MIPMAP_LINEAR 0x2703
 #define GL_LINEAR 0x2601
 #define GL_COLOR_ATTACHMENT0 0x8CE0
 #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
@@ -376,6 +380,7 @@ static struct {
 	void (*EnableVertexAttribArray)(GLuint);
 	void (*FramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
 	void (*GenFramebuffers)(GLsizei, GLuint *);
+	void (*GenerateMipmap)(GLenum);
 	void (*GenTextures)(GLsizei, GLuint *);
 	void (*GetBooleanv)(GLenum, GLboolean *);
 	void (*GetIntegerv)(GLenum, GLint *);
@@ -418,7 +423,7 @@ static int load_gl(void)
 	GL(BindFramebuffer); GL(BindTexture); GL(CheckFramebufferStatus); GL(ColorMask);
 	GL(CompileShader); GL(CreateProgram); GL(CreateShader); GL(Disable);
 	GL(DisableVertexAttribArray); GL(DrawArrays); GL(Enable); GL(EnableVertexAttribArray);
-	GL(FramebufferTexture2D); GL(GenFramebuffers); GL(GenTextures);
+	GL(FramebufferTexture2D); GL(GenFramebuffers); GL(GenerateMipmap); GL(GenTextures);
 	GL(GetBooleanv); GL(GetIntegerv); GL(GetProgramiv); GL(GetShaderiv);
 	GL(GetVertexAttribiv); GL(GetVertexAttribPointerv); GL(GetUniformLocation);
 	GL(IsEnabled); GL(LinkProgram); GL(PixelStorei); GL(ReadPixels); GL(ShaderSource);
@@ -884,6 +889,18 @@ static struct {
 	unsigned long trailed_at;    /* `uploads` when it last took in a new screen */
 	long trail_frame;            /* ov.frame it last took a screen in, -1 for none */
 	int fading;                  /* frames left before the afterglow has faded out */
+	GLuint tube_comp, tube_bloom, tube; /* programs: Tube's composite, its bloom, and Tube */
+	GLint tube_comp_tex, tube_comp_prev, tube_comp_swap, tube_comp_parity, tube_comp_keep;
+	GLint tube_bloom_tex, tube_bloom_up;
+	GLint tube_tex, tube_glow, tube_mask, tube_px, tube_gain;
+	GLuint tube_fbo[2], tube_gl[2]; /* the composite, taking turns */
+	GLuint tube_glow_fbo[2], tube_glow_gl[2]; /* its bloom, down then across */
+	GLuint tube_mask_gl;         /* the shadow mask */
+	int tube_shown;              /* which of tube_gl holds it */
+	int tube_primed;             /* 1 while it holds one of `screen` */
+	int tube_parity;             /* which way the colour fringes lean this frame */
+	unsigned long tubed_at;      /* `uploads` when it last took in a new screen */
+	long tube_frame;             /* ov.frame it last took a screen in, -1 for none */
 	void *screen;                /* the SDL texture PICO-8 copies */
 	GLuint screen_gl;            /* its GL name */
 	int swap;                    /* -1 until known: 1 if red and blue are swapped in GL */
@@ -901,7 +918,7 @@ static struct {
 	Rect whole;
 	int drawn_as;                /* -1 at first, then the SHADER_* last drawn */
 	int redraw;                  /* frames left to draw `last` whole again */
-} crt = { .swap = -1, .drawn_as = -1, .trail_frame = -1 };
+} crt = { .swap = -1, .drawn_as = -1, .trail_frame = -1, .tube_frame = -1 };
 
 /* Read the screen back to learn `swap` at most this often, this many times:
  * each read makes the CPU wait for the GPU. */
@@ -1203,6 +1220,193 @@ static const char *circuit_fs =
 	"    gl_FragColor = vec4(clamp(k, 0.0, 1.0) * gain, 1.0);\n"
 	"}\n";
 
+/* ---- Tube --------------------------------------------------------------- *
+ *
+ * After the CRT of Super Win the Game: CRTSim by J. Kyle Pittman, CC0
+ * (github.com/MinorKeyGames/CRTSim), as slot's compositor draws it for
+ * fake-08 (crates/slot-gfx/src/shaders.rs, GAME_FRAG mode 11, TUBE_FRAG and
+ * TUBE_BLOOM_FRAG, and tube.rs): NTSC's colour fringes and a little
+ * sharpening, a short afterglow that keeps red longest, a shadow mask, and
+ * a gently bulging glass with its rim dimmed, lit from the top left, with a
+ * soft bloom. The picture keeps all of PICO-8's pixels.
+ *
+ * The composite (fringes, sharpening, afterglow) is a 128x128 texture of its
+ * own, made from the one before it once a frame, and its bloom a 48x48 one.
+ * Like Circuit's afterglow it goes on by frames shown, not by screens PICO-8
+ * changes, until the afterglow has faded out (see crt_present). */
+
+/* Frames it takes the afterglow to fade out: red keeps 0.7 a frame, and
+ * 0.7 to the 18th of 255 is under one step. */
+#define TUBE_FRAMES 18
+#define TUBE_BLOOM_SIZE 48
+#define TUBE_MASK_W 64
+#define TUBE_MASK_H 32
+
+static const char *tube_comp_fs =
+	"#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+	"precision highp float;\n"
+	"#else\n"
+	"precision mediump float;\n"
+	"#endif\n"
+	"uniform sampler2D tex;\n"
+	"uniform sampler2D prev;\n"
+	"uniform float swap;\n"
+	"uniform float parity;\n"
+	"uniform float keep;\n"
+	"varying vec2 v;\n"
+	"const float SIZE = 128.0;\n"
+	"const float SHARP = 0.8;\n"
+	"const vec3 PERSIST = vec3(0.7, 0.525, 0.42);\n"
+	"const float BLEED = 0.5;\n"
+	"const float ARTIFACTS = 0.5;\n"
+	"vec2 p;\n"
+	/* `k` pixels across from this one, held to the screen. */
+	"vec3 at(float k) {\n"
+	"    vec2 a = vec2(clamp(p.x + k, 0.0, SIZE - 1.0), p.y);\n"
+	"    vec3 c = texture2D(tex, (a + 0.5) / SIZE).rgb;\n"
+	"    return mix(c, c.bgr, swap);\n"
+	"}\n"
+	"float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
+	/* The composite before, black beyond the screen. */
+	"vec3 was(vec2 a) {\n"
+	"    bool on = all(greaterThanEqual(a, vec2(0.0))) && all(lessThanEqual(a, vec2(1.0)));\n"
+	"    return on ? texture2D(prev, a).rgb : vec3(0.0);\n"
+	"}\n"
+	"void main() {\n"
+	"    p = floor(v * SIZE);\n"
+	/* Where a pixel differs from its neighbours across, half of one of its
+	 * colours (green, red, blue, along diagonals turning each frame) takes
+	 * after them. */
+	"    float k = mod(p.x - p.y + 1.0 - parity, 3.0);\n"
+	"    vec3 fringe = k < 0.5 ? vec3(0.0, 1.0, 0.0) : (k < 1.5 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0));\n"
+	"    vec3 cl = at(-1.0);\n"
+	"    vec3 cc = at(0.0);\n"
+	"    vec3 cr = at(1.0);\n"
+	"    vec3 c = clamp(cc + ((cl - cc) + (cr - cc)) * fringe * ARTIFACTS, 0.0, 1.0);\n"
+	"    float b = luma(c);\n"
+	"    float ring = (2.0 * b - luma(cl) - luma(cr))\n"
+	"        - 0.3162277 * (2.0 * b - luma(at(-2.0)) - luma(at(2.0)))\n"
+	"        + 0.1 * (2.0 * b - luma(at(-3.0)) - luma(at(3.0)));\n"
+	"    c = clamp(c + ring * SHARP * mix(vec3(1.0), fringe, ARTIFACTS), 0.0, 1.0);\n"
+	/* The composite before, smeared across, keeps each colour at least
+	 * that bright; the half step it loses each frame lets it fade all the
+	 * way out in eight bits. */
+	"    vec2 dx = vec2(1.0 / SIZE, 0.0);\n"
+	"    vec3 w = was(v) + (was(v - dx) + was(v + dx)) * BLEED;\n"
+	"    c = max(c, PERSIST * (keep / (1.0 + 2.0 * BLEED)) * w - 0.5 / 255.0);\n"
+	"    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
+	"}\n";
+
+/* Seven reads over a small disc: down (`up` 0) from the composite into a
+ * texture a half again bigger than the screen, at the shadow mask's mean
+ * brightness and the tube's saturation, then across (`up` 1) that. */
+static const char *tube_bloom_fs =
+	"#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+	"precision highp float;\n"
+	"#else\n"
+	"precision mediump float;\n"
+	"#endif\n"
+	"uniform sampler2D tex;\n"
+	"uniform float up;\n"
+	"varying vec2 v;\n"
+	"const float SPREAD = 0.025;\n"
+	"const float MARGIN = 1.5;\n"
+	"const float MASK_MEAN = 0.86;\n"
+	"const float SATUR = 1.35;\n"
+	"vec2 disc(int i) {\n"
+	"    if (i == 0) return vec2(0.0, 0.0);\n"
+	"    if (i == 1) return vec2(0.0, 1.0);\n"
+	"    if (i == 2) return vec2(0.0, -1.0);\n"
+	"    if (i == 3) return vec2(-0.866025, 0.5);\n"
+	"    if (i == 4) return vec2(-0.866025, -0.5);\n"
+	"    if (i == 5) return vec2(0.866025, 0.5);\n"
+	"    return vec2(0.866025, -0.5);\n"
+	"}\n"
+	"void main() {\n"
+	"    vec3 s = vec3(0.0);\n"
+	"    for (int i = 0; i < 7; i++) {\n"
+	"        vec2 o = disc(i);\n"
+	"        if (up > 0.5) {\n"
+	"            s += texture2D(tex, v + o.yx * (SPREAD / MARGIN)).rgb;\n"
+	"        } else {\n"
+	"            vec2 a = (v - 0.5) * MARGIN + 0.5 + o * SPREAD;\n"
+	"            bool on = all(greaterThanEqual(a, vec2(0.0))) && all(lessThanEqual(a, vec2(1.0)));\n"
+	"            s += on ? texture2D(tex, a).rgb : vec3(0.0);\n"
+	"        }\n"
+	"    }\n"
+	"    s /= 7.0;\n"
+	"    if (up < 0.5) {\n"
+	"        s *= MASK_MEAN;\n"
+	"        s = mix(vec3(dot(s, vec3(0.299, 0.587, 0.114))), s, SATUR);\n"
+	"    }\n"
+	"    gl_FragColor = vec4(clamp(s, 0.0, 1.0), 1.0);\n"
+	"}\n";
+
+/* The tube: a sphere of RADIUS (the screen's half height is 1) seen from
+ * CRTSim's camera, its corners rounded and its rim dimmed as CRTSim's
+ * screen, all of it much flatter than CRTSim's own. `tex` is the composite,
+ * `glow` its bloom, and `px` one window pixel across the screen. */
+static const char *tube_fs =
+	"#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+	"precision highp float;\n"
+	"#else\n"
+	"precision mediump float;\n"
+	"#endif\n"
+	"uniform sampler2D tex;\n"
+	"uniform sampler2D glow;\n"
+	"uniform sampler2D mask;\n"
+	"uniform float px;\n"
+	"uniform vec3 gain;\n"
+	"varying vec2 v;\n"
+	"const float SIZE = 128.0;\n"
+	"const float RADIUS = 16.0;\n"
+	"const float VIEW = 7.595754;\n"
+	"const float BARREL = -0.015;\n"
+	"const float FIT = 1.003764;\n"
+	"const float CORNER = 0.04;\n"
+	"const float RIM = 40.0;\n"
+	"const float DIMMING = 0.5;\n"
+	"const float SATUR = 1.35;\n"
+	"const float MASK = 0.45;\n"
+	"const vec3 LIGHT = vec3(-10.0, -5.0, 10.0);\n"
+	"const float MARGIN = 1.5;\n"
+	"const float BLOOM = 0.25;\n"
+	/* How far the tube bulges towards the camera at `q`. */
+	"float depth(vec2 q) { return RADIUS - sqrt(RADIUS * RADIUS - dot(q, q)); }\n"
+	"void main() {\n"
+	/* Where the camera looks through the screen, then where it meets the
+	 * bulging glass. */
+	"    vec2 q = 1.0 - 2.0 * v;\n"
+	"    vec2 p = q * (1.0 + depth(q) / VIEW);\n"
+	"    p = q * (1.0 + depth(p) / VIEW);\n"
+	"    vec2 s = 0.5 - 0.5 * p;\n"
+	"    vec2 d = abs(s - 0.5) - (0.5 - CORNER);\n"
+	"    float sd = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - CORNER;\n"
+	"    float glass = 1.0 - smoothstep(-px, px, sd);\n"
+	"    vec3 pos = vec3(depth(p), p);\n"
+	"    vec3 n = normalize(vec3(pos.x - RADIUS, p));\n"
+	"    vec3 cam = normalize(vec3(-VIEW, 0.0, 0.0) - pos);\n"
+	"    vec3 l = normalize(LIGHT - pos);\n"
+	"    vec3 lit = vec3(0.175, 0.15, 0.2) * clamp(dot(n, l), 0.0, 1.0) * 0.5;\n"
+	"    lit += vec3(0.25) * pow(clamp(dot(n, normalize(l + cam)), 0.0, 1.0), 50.0) * 0.35;\n"
+	"    float fres = 1.0 - dot(cam, n);\n"
+	"    lit += vec3(0.45, 0.4, 0.5) * fres * fres;\n"
+	/* The shadow mask lies on the glass; the picture behind it bends a
+	 * little. */
+	"    vec3 m = texture2D(mask, s * SIZE * vec2(0.5, 1.0)).rgb + MASK;\n"
+	"    vec2 o = (s - 0.5) * FIT;\n"
+	"    o = o + o * (BARREL * dot(o, o)) + 0.5;\n"
+	"    bool shown = all(greaterThanEqual(o, vec2(0.0))) && all(lessThanEqual(o, vec2(1.0)));\n"
+	"    vec3 e = shown ? texture2D(tex, o).rgb * m : vec3(0.0);\n"
+	"    e = mix(vec3(dot(e, vec3(0.299, 0.587, 0.114))), e, SATUR);\n"
+	"    vec3 k = (lit + e) * mix(1.0, 1.0 - 0.5 * exp(RIM * sd), DIMMING);\n"
+	/* CRTSim's bloom raises its brightness to the power 2, keeping its
+	 * colour. */
+	"    vec3 b = texture2D(glow, (o - 0.5) / MARGIN + 0.5).rgb;\n"
+	"    k += b * dot(b, vec3(0.299, 0.587, 0.114)) * BLOOM;\n"
+	"    gl_FragColor = vec4(clamp(k, 0.0, 1.0) * glass * gain, 1.0);\n"
+	"}\n";
+
 static GLuint program(const char *vs, const char *fs)
 {
 	GLuint v = shader(GL_VERTEX_SHADER, vs), f = shader(GL_FRAGMENT_SHADER, fs);
@@ -1219,6 +1423,109 @@ static GLuint program(const char *vs, const char *fs)
 	return ok ? p : 0;
 }
 
+static float tube_smooth(float e0, float e1, float x)
+{
+	float t = (x - e0) / (e1 - e0);
+	t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+	return t * t * (3.0f - 2.0f * t);
+}
+
+static float tube_edge(float u, float half, float soft)
+{
+	return 1.0f - tube_smooth(half - soft, half + soft, u < 0.0f ? -u : u);
+}
+
+/* `u` brought within half a `span` of 0. */
+static float tube_wrap(float u, float span)
+{
+	while (u >= span * 0.5f)
+		u -= span;
+	while (u < -span * 0.5f)
+		u += span;
+	return u;
+}
+
+/* CRTSim's shadow mask, one tile of it two pixels across and one down: in
+ * each of two staggered rows a tall soft red, green and blue phosphor, as
+ * crates/slot-gfx/src/tube.rs makes it. */
+static void tube_mask_pixels(uint8_t *out)
+{
+	const float dark = 79.0f, peak[3] = { 255.0f, 226.0f, 255.0f };
+	for (int y = 0; y < TUBE_MASK_H; y++) {
+		for (int x = 0; x < TUBE_MASK_W; x++) {
+			for (int c = 0; c < 3; c++) {
+				float lit = 0.0f;
+				for (int row = 0; row < 2; row++) {
+					float cx = 16.0f / 3.0f + (float)c * 32.0f / 3.0f + 32.0f * (float)row;
+					float cy = 16.0f + 16.0f * (float)row;
+					float dx = tube_wrap((float)x + 0.5f - cx, 64.0f);
+					float dy = tube_wrap((float)y + 0.5f - cy, 32.0f);
+					float l = tube_edge(dx, 3.625f, 1.5f) * tube_edge(dy, 10.75f, 2.25f);
+					if (l > lit)
+						lit = l;
+				}
+				*out++ = (uint8_t)(dark + (peak[c] - dark) * lit + 0.5f);
+			}
+			*out++ = 255;
+		}
+	}
+}
+
+/* A texture `w` by `h` to draw into, and its framebuffer. */
+static int target_texture(GLuint *tex, GLuint *fbo, int w, int h)
+{
+	gl.GenTextures(1, tex);
+	gl.GenFramebuffers(1, fbo);
+	gl.BindTexture(GL_TEXTURE_2D, *tex);
+	gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	gl.BindFramebuffer(GL_FRAMEBUFFER, *fbo);
+	gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *tex, 0);
+	return gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+/* Tube's programs, its composite and bloom, and its shadow mask. */
+static int tube_set_up(void)
+{
+	crt.tube_comp = program(crt_vs, tube_comp_fs);
+	crt.tube_bloom = program(crt_vs, tube_bloom_fs);
+	crt.tube = program(crt_vs, tube_fs);
+	if (!crt.tube_comp || !crt.tube_bloom || !crt.tube)
+		return 0;
+	crt.tube_comp_tex = gl.GetUniformLocation(crt.tube_comp, "tex");
+	crt.tube_comp_prev = gl.GetUniformLocation(crt.tube_comp, "prev");
+	crt.tube_comp_swap = gl.GetUniformLocation(crt.tube_comp, "swap");
+	crt.tube_comp_parity = gl.GetUniformLocation(crt.tube_comp, "parity");
+	crt.tube_comp_keep = gl.GetUniformLocation(crt.tube_comp, "keep");
+	crt.tube_bloom_tex = gl.GetUniformLocation(crt.tube_bloom, "tex");
+	crt.tube_bloom_up = gl.GetUniformLocation(crt.tube_bloom, "up");
+	crt.tube_tex = gl.GetUniformLocation(crt.tube, "tex");
+	crt.tube_glow = gl.GetUniformLocation(crt.tube, "glow");
+	crt.tube_mask = gl.GetUniformLocation(crt.tube, "mask");
+	crt.tube_px = gl.GetUniformLocation(crt.tube, "px");
+	crt.tube_gain = gl.GetUniformLocation(crt.tube, "gain");
+	for (int i = 0; i < 2; i++) {
+		if (!target_texture(&crt.tube_gl[i], &crt.tube_fbo[i], CRT_SIZE, CRT_SIZE) ||
+		    !target_texture(&crt.tube_glow_gl[i], &crt.tube_glow_fbo[i], TUBE_BLOOM_SIZE, TUBE_BLOOM_SIZE))
+			return 0;
+	}
+	static uint8_t pixels[TUBE_MASK_W * TUBE_MASK_H * 4];
+	tube_mask_pixels(pixels);
+	gl.GenTextures(1, &crt.tube_mask_gl);
+	gl.BindTexture(GL_TEXTURE_2D, crt.tube_mask_gl);
+	gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+	gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+	gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+	gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+	gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, TUBE_MASK_W, TUBE_MASK_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	gl.GenerateMipmap(GL_TEXTURE_2D);
+	return 1;
+}
+
 static int crt_set_up(void)
 {
 	if (!load_gl())
@@ -1228,7 +1535,7 @@ static int crt_set_up(void)
 	crt.pixel = program(crt_vs, pixel_fs);
 	crt.trail = program(crt_vs, trail_fs);
 	crt.circuit = program(crt_vs, circuit_fs);
-	if (!crt.blur || !crt.final || !crt.pixel || !crt.trail || !crt.circuit)
+	if (!crt.blur || !crt.final || !crt.pixel || !crt.trail || !crt.circuit || !tube_set_up())
 		return 0;
 	crt.trail_tex = gl.GetUniformLocation(crt.trail, "tex");
 	crt.trail_prev = gl.GetUniformLocation(crt.trail, "prev");
@@ -1519,6 +1826,7 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 		crt.blurred = 0;
 		crt.upload_seen = 0;
 		crt.trail_primed = 0;
+		crt.tube_primed = 0;
 	}
 	if (!logged) {
 		logged = 1;
@@ -1550,6 +1858,7 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 		if (crt.swap >= 0) {
 			crt.blurred = 0;
 			crt.trail_primed = 0;
+			crt.tube_primed = 0;
 		}
 	}
 	crt.copies++;
@@ -1619,6 +1928,51 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 		}
 		crt.trail_frame = ov.frame;
 	}
+	/* Tube's composite takes in the screen once a frame, and its bloom is
+	 * made from it, until the afterglow has faded out with no new screen to
+	 * take in. Another look forgets it. */
+	if (look != SHADER_TUBE) {
+		crt.tube_primed = 0;
+	} else if (!crt.tube_primed || crt.tube_frame != ov.frame) {
+		if (!crt.tube_primed || !crt.upload_seen || crt.tubed_at != crt.uploads)
+			crt.fading = TUBE_FRAMES;
+		if (crt.fading > 0) {
+			int next = 1 - crt.tube_shown;
+			crt.tube_parity = !crt.tube_parity;
+			gl.Viewport(0, 0, CRT_SIZE, CRT_SIZE);
+			gl.UseProgram(crt.tube_comp);
+			gl.Uniform1i(crt.tube_comp_tex, 0);
+			gl.Uniform1i(crt.tube_comp_prev, 1);
+			gl.Uniform1f(crt.tube_comp_swap, swap);
+			gl.Uniform1f(crt.tube_comp_parity, (float)crt.tube_parity);
+			gl.Uniform1f(crt.tube_comp_keep, crt.tube_primed ? 1.0f : 0.0f);
+			gl.ActiveTexture(GL_TEXTURE1);
+			gl.BindTexture(GL_TEXTURE_2D, crt.tube_gl[crt.tube_shown]);
+			gl.ActiveTexture(GL_TEXTURE0);
+			gl.BindFramebuffer(GL_FRAMEBUFFER, crt.tube_fbo[next]);
+			gl.BindTexture(GL_TEXTURE_2D, crt.screen_gl);
+			/* Each pass the same way up as the screen, as the afterglow. */
+			quad(-1.0f, 1.0f, 1.0f, -1.0f);
+			/* The bloom: down from the composite, then across that. */
+			gl.ActiveTexture(GL_TEXTURE1);
+			gl.BindTexture(GL_TEXTURE_2D, 0);
+			gl.ActiveTexture(GL_TEXTURE0);
+			gl.Viewport(0, 0, TUBE_BLOOM_SIZE, TUBE_BLOOM_SIZE);
+			gl.UseProgram(crt.tube_bloom);
+			gl.Uniform1i(crt.tube_bloom_tex, 0);
+			for (int i = 0; i < 2; i++) {
+				gl.BindFramebuffer(GL_FRAMEBUFFER, crt.tube_glow_fbo[i]);
+				gl.BindTexture(GL_TEXTURE_2D, i == 0 ? crt.tube_gl[next] : crt.tube_glow_gl[0]);
+				gl.Uniform1f(crt.tube_bloom_up, (float)i);
+				quad(-1.0f, 1.0f, 1.0f, -1.0f);
+			}
+			crt.tube_shown = next;
+			crt.tube_primed = 1;
+			crt.tubed_at = crt.uploads;
+			crt.fading--;
+		}
+		crt.tube_frame = ov.frame;
+	}
 	gl.ActiveTexture(GL_TEXTURE1);
 	gl.BindTexture(GL_TEXTURE_2D, (GLuint)unit1);
 	gl.ActiveTexture(GL_TEXTURE0);
@@ -1642,6 +1996,32 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 	/* The screen itself, where SDL would have put it. */
 	gl.BindFramebuffer(GL_FRAMEBUFFER, (GLuint)saved.framebuffer);
 	gl.Viewport(0, 0, win_w, win_h);
+	if (look == SHADER_TUBE && crt.tube_primed) {
+		GLint unit2 = 0;
+		gl.ActiveTexture(GL_TEXTURE2);
+		gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &unit2);
+		gl.BindTexture(GL_TEXTURE_2D, crt.tube_mask_gl);
+		gl.ActiveTexture(GL_TEXTURE1);
+		gl.BindTexture(GL_TEXTURE_2D, crt.tube_glow_gl[1]);
+		gl.ActiveTexture(GL_TEXTURE0);
+		gl.BindTexture(GL_TEXTURE_2D, crt.tube_gl[crt.tube_shown]);
+		gl.UseProgram(crt.tube);
+		gl.Uniform1i(crt.tube_tex, 0);
+		gl.Uniform1i(crt.tube_glow, 1);
+		gl.Uniform1i(crt.tube_mask, 2);
+		gl.Uniform1f(crt.tube_px, 1.0f / fw);
+		gl.Uniform3f(crt.tube_gain, (float)hud->gain[0] / GAIN_ONE, (float)hud->gain[1] / GAIN_ONE,
+			     (float)hud->gain[2] / GAIN_ONE);
+		quad(fx / (float)win_w * 2.0f - 1.0f, 1.0f - (fy + fh) / (float)win_h * 2.0f,
+		     (fx + fw) / (float)win_w * 2.0f - 1.0f, 1.0f - fy / (float)win_h * 2.0f);
+		gl.ActiveTexture(GL_TEXTURE2);
+		gl.BindTexture(GL_TEXTURE_2D, (GLuint)unit2);
+		gl.ActiveTexture(GL_TEXTURE1);
+		gl.BindTexture(GL_TEXTURE_2D, (GLuint)unit1);
+		gl.ActiveTexture(GL_TEXTURE0);
+		restore_gl(&saved);
+		return 1;
+	}
 	if (look == SHADER_CIRCUIT) {
 		gl.UseProgram(crt.circuit);
 		gl.Uniform1i(crt.circuit_tex, 0);
@@ -1886,6 +2266,7 @@ static void forget_texture(void *texture)
 		crt.blurred = 0;
 		crt.upload_seen = 0;
 		crt.trail_primed = 0;
+		crt.tube_primed = 0;
 	}
 	if (texture == crt.last) {
 		crt.last = NULL;
@@ -1931,7 +2312,7 @@ void SDL_DestroyRenderer(void *renderer)
 static int drawn_by_shim(uint32_t look)
 {
 	return look == SHADER_CRT || look == SHADER_GRID || look == SHADER_SHIMMERLESS || look == SHADER_GLASS ||
-	       look == SHADER_CIRCUIT;
+	       look == SHADER_CIRCUIT || look == SHADER_TUBE;
 }
 
 /* What SDL_RenderCopy does without the CRT look: tinted by slot's blue
@@ -1995,9 +2376,12 @@ static void crt_present(void *renderer)
 		crt.redraw = HISTORY;
 		fprintf(stderr, "slot: pico8: crt: shader %u\n", as);
 	}
-	/* Circuit's afterglow fades out frame by frame, also when PICO-8 did
-	 * not copy its screen this frame: draw it again until it has. */
-	if (crt.redraw <= 0 && as == SHADER_CIRCUIT && crt.last && crt.fading > 0 && crt.trail_frame != ov.frame) {
+	/* Circuit's and Tube's afterglow fade out frame by frame, also when
+	 * PICO-8 did not copy its screen this frame: draw it again until it
+	 * has. */
+	long took = as == SHADER_TUBE ? crt.tube_frame : crt.trail_frame;
+	if (crt.redraw <= 0 && (as == SHADER_CIRCUIT || as == SHADER_TUBE) && crt.last && crt.fading > 0 &&
+	    took != ov.frame) {
 		if (!crt_copy(renderer, crt.last, NULL, &crt.whole, as))
 			plain_copy(renderer, crt.last, NULL, &crt.whole);
 		return;
