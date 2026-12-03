@@ -1,9 +1,11 @@
 // What PICO-8 and ports add to the app, kept in files of their own.
 mod faces;
+mod fork;
 mod hand_off;
 mod ports_fetch;
 
 pub use hand_off::HAND_OFF_AT;
+use fork::Fork;
 use hand_off::{boot_screen_of, FIRST_STEP_S, OUTSIDE_HOLD_S};
 
 use std::collections::{HashMap, HashSet};
@@ -664,9 +666,6 @@ pub struct App {
     core_gb_socket_faces: Vec<TexId>,
     core_gb_chip_faces: Vec<TexId>,
     core_gb_blank_chip_face: Option<TexId>,
-    core_pico8_socket_faces: Vec<TexId>,
-    core_pico8_chip_faces: Vec<TexId>,
-    core_pico8_blank_chip_face: Option<TexId>,
     core_chip_shadow_face: Option<TexId>,
     core_legend_faces: [Vec<(TexId, u32)>; 2],
     game_menu: Option<GameMenu>,
@@ -697,33 +696,7 @@ pub struct App {
     link_transport: Option<(u16, Box<dyn LinkChannel>)>,
     restarting: bool,
     relaunching: bool,
-    /// What slot hands the device to next, set once the seated cart is held
-    /// in the slot: the frontend runs it and calls `back_from_outside`.
-    outside: Option<crate::outside::Outside>,
-    /// Getting the runtime ports need, the first time one is played.
-    ports_fetch: Option<crate::ports::Fetch>,
-    /// Labels for ports that have none, written as slot boots and once PortMaster quits.
-    port_labels: Option<crate::ports::Labelling>,
-    /// What the screen shows while a program slot hands the device to
-    /// starts: made on a thread of its own while the cart goes in, numbered so
-    /// the frontend uploads each once, and the texture it is in.
-    boot: Option<(u64, crate::boot_screen::Boot)>,
-    boot_job: Option<(u64, std::thread::JoinHandle<crate::boot_screen::Boot>)>,
-    boot_face: Option<(u64, TexId)>,
-    boot_next: u64,
-    /// A floppy's metal shutter alone, which slides open as it goes in.
-    floppy_shutter: Option<TexId>,
-    /// What an open floppy shows while the ports runtime comes in.
-    floppy_fetch: Option<slot_ui::FloppyFetchTex>,
-    /// How far the ports runtime is in, for that scene.
-    ports_fetch_view: slot_ui::FloppyFetchView,
-    /// The port whose floppy opened to get the runtime: once it is in, the
-    /// floppy closes and goes into the slot.
-    ports_fetch_for: Option<String>,
-    play_when_closed: Option<String>,
-    /// The program slot handed the device to has given it back but is still
-    /// quitting, holding the sound device: the cart waits in the slot.
-    outside_quitting: bool,
+    fork: Fork,
     repairing: bool,
     repair_prompt: bool,
     reset_prompt: Option<QuickRow>,
@@ -794,9 +767,6 @@ pub struct App {
     kid_toast_due: bool,
     kid_lock_on_close: bool,
     seated_platform: Option<Platform>,
-    /// Whether the cart in the slot is played by handing the device to another program (the
-    /// owner's own PICO-8) instead of a core slot loads. Set as it goes in.
-    seated_outside: bool,
     kid_icon_faces: Option<[(TexId, u32, u32); 2]>,
     pub romm: crate::romm::RommConf,
     quick_palette_faces: Option<[(TexId, u32, u32); 2]>,
@@ -1232,9 +1202,6 @@ impl App {
             core_gb_socket_faces: Vec::new(),
             core_gb_chip_faces: Vec::new(),
             core_gb_blank_chip_face: None,
-            core_pico8_socket_faces: Vec::new(),
-            core_pico8_chip_faces: Vec::new(),
-            core_pico8_blank_chip_face: None,
             core_chip_shadow_face: None,
             core_legend_faces: [Vec::new(), Vec::new()],
             game_menu: None,
@@ -1265,19 +1232,7 @@ impl App {
             link_transport: None,
             restarting: false,
             relaunching: false,
-            outside: None,
-            ports_fetch: None,
-            port_labels: None,
-            boot: None,
-            boot_job: None,
-            boot_face: None,
-            boot_next: 0,
-            floppy_shutter: None,
-            floppy_fetch: None,
-            ports_fetch_view: slot_ui::FloppyFetchView::default(),
-            ports_fetch_for: None,
-            play_when_closed: None,
-            outside_quitting: false,
+            fork: Fork::default(),
             repairing: false,
             repair_prompt: false,
             reset_prompt: None,
@@ -1348,7 +1303,6 @@ impl App {
             kid_toast_due: false,
             kid_lock_on_close: false,
             seated_platform: None,
-            seated_outside: false,
             kid_icon_faces: None,
             romm: crate::romm::RommConf::default(),
             quick_palette_faces: None,
@@ -1438,7 +1392,7 @@ impl App {
         crate::boot_time::mark("scan");
         let mut app = App::new(carts);
         app.root = Some(root.to_path_buf());
-        app.port_labels = Some(crate::ports::Labelling::start(root));
+        app.fork.port_labels = Some(crate::ports::Labelling::start(root));
         app.loading = loading;
         app.state = read_slot_state(root);
         let turbo_off = slot_store::legacy_turbo_off(root);
@@ -4289,7 +4243,7 @@ impl App {
     fn picture(&self) -> (Sizing, [f32; 4]) {
         // A cart handed to a program of its own shows its boot screen, made
         // to the panel's shape, not a game's picture.
-        if self.seated_outside && self.seated_cart().is_some() {
+        if self.fork.seated_outside && self.seated_cart().is_some() {
             return (Sizing::Panel, WHOLE_TEXTURE);
         }
         let platform = self.playing_platform();
@@ -7568,7 +7522,7 @@ impl App {
         if self.core_picker.is_some_and(|p| p.finished(now)) {
             self.core_picker = None;
             // The runtime came in while the floppy was open: in it goes.
-            if let Some(stem) = self.play_when_closed.take() {
+            if let Some(stem) = self.fork.play_when_closed.take() {
                 if self.on_shelf() && self.selected_stem() == Some(stem.as_str()) {
                     self.insert(!self.state.resume_insert);
                 }
@@ -7589,7 +7543,7 @@ impl App {
         let fly = self.fly_rates();
         let hold = self.seated_hold_rate();
         let clicks = self.cart_clicks();
-        let held = self.outside_quitting;
+        let held = self.fork.outside_quitting;
         let next = match &mut self.phase {
             Phase::Shelf => {
                 let shelf = &mut self.shelves[at].1;
@@ -7873,7 +7827,7 @@ impl App {
         }
         let lit = match self.playing_platform() {
             // A program's screen, until its boot screen is made.
-            _ if self.seated_outside => [0x00, 0x00, 0x00],
+            _ if self.fork.seated_outside => [0x00, 0x00, 0x00],
             Platform::Gb => [0x9b, 0xa5, 0x82],
             _ => [0xe6, 0xe4, 0xda],
         };
@@ -10792,9 +10746,9 @@ impl App {
                 ),
                 // A floppy opens bare, with no chips: these go unused.
                 CartShape::Pico8 | CartShape::Floppy => (
-                    &self.core_pico8_socket_faces,
-                    &self.core_pico8_chip_faces,
-                    self.core_pico8_blank_chip_face,
+                    &self.fork.core_pico8_socket_faces,
+                    &self.fork.core_pico8_chip_faces,
+                    self.fork.core_pico8_blank_chip_face,
                 ),
                 CartShape::Gba => (
                     &self.core_socket_faces,
@@ -10817,9 +10771,9 @@ impl App {
             }
         }
 
-        if let (true, Some(tex)) = (self.shows_ports_fetch(picker), self.floppy_fetch) {
+        if let (true, Some(tex)) = (self.shows_ports_fetch(picker), self.fork.floppy_fetch) {
             let at = (board.x, board.y, board.w, board.h);
-            slot_ui::draw_floppy_fetch(at, tex, self.ports_fetch_view, now, out);
+            slot_ui::draw_floppy_fetch(at, tex, self.fork.ports_fetch_view, now, out);
         }
         self.draw_lid_shadow(shape, shelf, progress, out);
 
@@ -11038,23 +10992,23 @@ impl App {
             return self.refuse();
         }
         // No port starts while the runtime is being replaced under it.
-        if platform == Platform::Ports && (self.ports_fetch.is_some() || self.root.as_ref().is_some_and(|r| !crate::ports::ready_for(r, &rom))) {
+        if platform == Platform::Ports && (self.fork.ports_fetch.is_some() || self.root.as_ref().is_some_and(|r| !crate::ports::ready_for(r, &rom))) {
             return self.get_ports_runtime();
         }
         if outside && !self.can_hand_off(at) {
             return self.refuse();
         }
         self.seated_platform = Some(platform);
-        self.seated_outside = outside;
-        self.boot = None;
-        self.boot_job = None;
+        self.fork.seated_outside = outside;
+        self.fork.boot = None;
+        self.fork.boot_job = None;
         if outside {
-            let id = self.boot_next;
-            self.boot_next += 1;
+            let id = self.fork.boot_next;
+            self.fork.boot_next += 1;
             let canvas = self.canvas();
             let (w, h) = (canvas.w.round() as u32, canvas.h.round() as u32);
             let cart = self.shelf().carts[at].clone();
-            self.boot_job = std::thread::Builder::new()
+            self.fork.boot_job = std::thread::Builder::new()
                 .name("slot-boot-screen".into())
                 .spawn(move || boot_screen_of(&cart, w, h))
                 .ok()
@@ -11368,7 +11322,7 @@ impl App {
         if matches!(press, Press::Keep | Press::Back)
             && self.core_picker.is_some_and(|p| self.shows_ports_fetch(&p))
         {
-            self.ports_fetch_for = None;
+            self.fork.ports_fetch_for = None;
         }
         let Some(picker) = &mut self.core_picker else {
             return;

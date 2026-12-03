@@ -29,11 +29,11 @@ impl App {
     }
 
     pub fn set_floppy_fetch(&mut self, faces: slot_ui::FloppyFetchTex) {
-        self.floppy_fetch = Some(faces);
+        self.fork.floppy_fetch = Some(faces);
     }
 
     pub fn set_floppy_shutter(&mut self, face: TexId) {
-        self.floppy_shutter = Some(face);
+        self.fork.floppy_shutter = Some(face);
     }
 
     pub fn set_cart_open(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
@@ -47,8 +47,8 @@ impl App {
         chips: Vec<TexId>,
         blank: TexId,
     ) {
-        self.core_pico8_socket_faces = sockets;
-        self.core_pico8_chip_faces = chips;
-        self.core_pico8_blank_chip_face = Some(blank);
+        self.fork.core_pico8_socket_faces = sockets;
+        self.fork.core_pico8_chip_faces = chips;
+        self.fork.core_pico8_blank_chip_face = Some(blank);
     }
 }

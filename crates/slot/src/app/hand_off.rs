@@ -60,7 +60,7 @@ impl App {
         let cart = self.shelf().carts[i].clone();
         eprintln!("slot: {} came back from {}, ejecting", cart.stem, cart.platform.name());
         self.seated_platform = Some(cart.platform);
-        self.seated_outside = true;
+        self.fork.seated_outside = true;
         self.phase = Phase::Ejecting {
             cart: cart.stem,
             t: -EJECT_HOLD_S,
@@ -70,19 +70,19 @@ impl App {
     /// What slot is handing the device to, once the seated cart is held in
     /// the slot. slot keeps running meanwhile, stopped on that frame.
     pub fn handing_off(&self) -> Option<&crate::outside::Outside> {
-        self.outside.as_ref()
+        self.fork.outside.as_ref()
     }
 
     /// Takes what to hand the device to, for the frontend to run.
     pub fn take_hand_off(&mut self) -> Option<crate::outside::Outside> {
-        self.outside.take()
+        self.fork.outside.take()
     }
 
     /// Whether the program slot handed the device to is still quitting. The
     /// cart it gave back stays in the slot until it has, so the eject's click
     /// is not lost while that program still has the sound device.
     pub fn set_outside_quitting(&mut self, quitting: bool) {
-        self.outside_quitting = quitting;
+        self.fork.outside_quitting = quitting;
     }
 
     /// Hands off the old way, for a frontend that cannot run the program
@@ -117,9 +117,9 @@ impl App {
     /// changed, and eject the cart onto the shelf, as slot does when it
     /// starts again after one.
     pub fn back_from_outside(&mut self) {
-        self.outside = None;
-        self.boot = None;
-        self.boot_job = None;
+        self.fork.outside = None;
+        self.fork.boot = None;
+        self.fork.boot_job = None;
         // The frame that handed off had just begun to light the screen; the
         // one on screen is the seated cart before that, as slot left it.
         self.screen = 0.0;
@@ -148,7 +148,7 @@ impl App {
             crate::pico8::write_labels(&root);
         }
         if crate::ports::is_portmaster(&cart.rom) {
-            self.port_labels = Some(crate::ports::Labelling::start(&root));
+            self.fork.port_labels = Some(crate::ports::Labelling::start(&root));
         }
         if crate::pico8::is_splore(&cart.rom) || crate::ports::is_portmaster(&cart.rom) {
             if let Ok(carts) = scan(&root) {
@@ -189,7 +189,7 @@ impl App {
 
     /// Whether the cart in the slot is played by handing the device over, not by a core.
     pub fn seated_outside(&self) -> bool {
-        self.seated_outside && self.seated_cart().is_some()
+        self.fork.seated_outside && self.seated_cart().is_some()
     }
 
     /// Whether a cart slot hands to a program of its own is in the slot with
@@ -239,7 +239,7 @@ impl App {
     /// A cart that runs outside slot plays the insert like any other: once it is seated and
     /// held, slot hands the device over, leaving that frame on screen while the program starts.
     pub(super) fn hand_off_when_seated(&mut self) {
-        if self.relaunching || self.outside.is_some() {
+        if self.relaunching || self.fork.outside.is_some() {
             return;
         }
         let Phase::Inserting {
@@ -251,18 +251,18 @@ impl App {
         // The screen powers on first, as a game's does, onto the boot
         // screen, which then stays while the program starts. It is made
         // while the cart goes in; one not made by now is waited for here.
-        if t >= HAND_OFF_AT && self.seated_outside {
-            if let Some((id, job)) = self.boot_job.take() {
-                self.boot = job.join().ok().map(|boot| (id, boot));
+        if t >= HAND_OFF_AT && self.fork.seated_outside {
+            if let Some((id, job)) = self.fork.boot_job.take() {
+                self.fork.boot = job.join().ok().map(|boot| (id, boot));
             }
             self.hand_off();
         }
     }
 
     pub(super) fn poll_boot_screen(&mut self) {
-        if self.boot_job.as_ref().is_some_and(|(_, j)| j.is_finished()) {
-            if let Some((id, job)) = self.boot_job.take() {
-                self.boot = job.join().ok().map(|boot| (id, boot));
+        if self.fork.boot_job.as_ref().is_some_and(|(_, j)| j.is_finished()) {
+            if let Some((id, job)) = self.fork.boot_job.take() {
+                self.fork.boot = job.join().ok().map(|boot| (id, boot));
             }
         }
     }
@@ -271,23 +271,23 @@ impl App {
     /// what goes on the panel in place of a game's. `None` while it is still
     /// being made, and the panel powers on dark.
     pub fn panel_still(&self) -> Option<&[u8]> {
-        if !self.powering_up() || !self.seated_outside {
+        if !self.powering_up() || !self.fork.seated_outside {
             return None;
         }
-        self.boot.as_ref().map(|(_, b)| b.still.as_slice())
+        self.fork.boot.as_ref().map(|(_, b)| b.still.as_slice())
     }
 
     /// The boot screen whole, for the frontend to upload once, by its
     /// number: RGBA, `w` by `h`.
     pub fn boot_screen(&self) -> Option<(u64, &[u8], u32, u32)> {
-        self.boot
+        self.fork.boot
             .as_ref()
             .map(|(id, b)| (*id, b.screen.as_slice(), b.w, b.h))
     }
 
     /// The texture the frontend put boot screen `id` in.
     pub fn set_boot_face(&mut self, id: u64, face: TexId) {
-        self.boot_face = Some((id, face));
+        self.fork.boot_face = Some((id, face));
     }
 
     /// The boot screen whole over the powered panel, once it is lit: it
@@ -296,10 +296,10 @@ impl App {
         let Phase::Inserting { t, .. } = self.phase else {
             return;
         };
-        let (Some((id, _)), Some((face_id, tex))) = (&self.boot, self.boot_face) else {
+        let (Some((id, _)), Some((face_id, tex))) = (&self.fork.boot, self.fork.boot_face) else {
             return;
         };
-        if *id != face_id || !self.seated_outside {
+        if *id != face_id || !self.fork.seated_outside {
             return;
         }
         let alpha = ((t - INSERT_S - POWER_ON_S) / BOOT_SHARPEN_S).clamp(0.0, 1.0);
@@ -342,7 +342,7 @@ impl App {
         if self.wifi_wanted() {
             self.hold_wifi();
         }
-        self.outside = Some(match cart.platform {
+        self.fork.outside = Some(match cart.platform {
             Platform::Ports => crate::outside::Outside::Port(cart.rom.clone()),
             _ => crate::outside::Outside::Pico8(crate::pico8::launch_for(&cart.rom)),
         });
