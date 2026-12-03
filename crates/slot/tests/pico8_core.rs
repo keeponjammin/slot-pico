@@ -76,7 +76,7 @@ fn without_pico8_on_the_card_the_default_stays_fake08() {
         Some(QuickValue::Fake08),
         "PICO-8 was picked without being on the card"
     );
-    assert_eq!(read_slot_state(d.path()).pico8_core, Core::Fake08);
+    assert_eq!(read_slot_state(d.path()).pico8.core, Core::Fake08);
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn with_pico8_on_the_card_new_carts_default_to_it() {
     to_core_row(&mut a);
     press(&mut a, Btn::Right);
     assert_eq!(a.quick_value(QuickRow::Pico8Core), Some(QuickValue::Pico8));
-    assert_eq!(read_slot_state(d.path()).pico8_core, Core::Pico8);
+    assert_eq!(read_slot_state(d.path()).pico8.core, Core::Pico8);
     assert_eq!(a.default_core(Platform::Pico8), Core::Pico8);
     // A cart added from Splore has no core of its own yet, so it takes the default.
     assert_eq!(
@@ -122,15 +122,18 @@ fn the_default_reads_back_and_ignores_a_core_that_cannot_play_pico8() {
     let d = tempfile::TempDir::new().unwrap();
     slot::root::ensure(d.path());
     let s = SlotState {
-        pico8_core: Core::Pico8,
+        pico8: slot_store::Pico8Settings {
+            core: Core::Pico8,
+            ..Default::default()
+        },
         ..SlotState::default()
     };
     write_slot_state(d.path(), &s).unwrap();
-    assert_eq!(read_slot_state(d.path()).pico8_core, Core::Pico8);
+    assert_eq!(read_slot_state(d.path()).pico8.core, Core::Pico8);
     let text = std::fs::read_to_string(d.path().join("Config/slot.state")).unwrap();
     let text = text.replace("pico8_core=pico8", "pico8_core=mgba");
     std::fs::write(d.path().join("Config/slot.state"), text).unwrap();
-    assert_eq!(read_slot_state(d.path()).pico8_core, Core::Fake08);
+    assert_eq!(read_slot_state(d.path()).pico8.core, Core::Fake08);
 }
 
 #[test]
