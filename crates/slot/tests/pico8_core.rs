@@ -132,3 +132,23 @@ fn the_default_reads_back_and_ignores_a_core_that_cannot_play_pico8() {
     std::fs::write(d.path().join("Config/slot.state"), text).unwrap();
     assert_eq!(read_slot_state(d.path()).pico8_core, Core::Fake08);
 }
+
+#[test]
+fn forgetting_a_pico8_carts_core_leaves_a_game_boy_cart_of_the_same_name() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("Config")).unwrap();
+    // A key without its system, as slot wrote them before keys had one: a
+    // Game Boy cart's, since PICO-8 came after.
+    std::fs::write(
+        d.path().join("Config/selected_core.txt"),
+        "Tetris = gambatte\nPICO8/Tetris = pico8\n",
+    )
+    .unwrap();
+    slot_store::clear_selected_core(d.path(), Platform::Pico8, "Tetris").unwrap();
+    let cores = slot_store::read_selected_cores(d.path());
+    assert_eq!(cores.get("PICO8/Tetris"), None);
+    assert_eq!(
+        slot_store::core_for_platform(d.path(), "Tetris", Platform::Gb, Core::Mgba),
+        Core::Gambatte
+    );
+}
