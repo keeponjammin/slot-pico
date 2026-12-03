@@ -30,7 +30,7 @@ fn open(root: &Path) -> Option<Box<dyn RetroCore>> {
         eprintln!("no fake-08 on this host at {}, skipping", path.display());
         return None;
     }
-    // `task core:fake08` builds it for the device, so on any other host `vendor/` can hold a
+    // `task fork:core:fake08` builds it for the device, so on any other host `vendor/` can hold a
     // fake-08 that will not load here. slot would then play the mock test pattern instead,
     // and every test would fail on the mock's frame rate rather than on fake-08.
     if let Err(e) = slot_retro::LibretroCore::open(&path) {
