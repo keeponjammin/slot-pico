@@ -4815,12 +4815,12 @@ impl App {
     }
 
     pub fn records_rewind(&self) -> bool {
-        #[cfg(feature = "nds")]
-        if self.playing_platform() == Platform::Nds {
-            return false;
-        }
         // A fake-08 state is over a megabyte of RAM and Lua: too much to take every few frames.
         if self.playing_platform() == Platform::Pico8 {
+            return false;
+        }
+        #[cfg(feature = "nds")]
+        if self.playing_platform() == Platform::Nds {
             return false;
         }
         self.state.rewind
