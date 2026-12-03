@@ -11886,6 +11886,12 @@ impl App {
             _ => return,
         };
         let now = self.now();
+        // Closed by hand, the floppy getting the runtime no longer waits for it.
+        if matches!(press, Press::Keep | Press::Back)
+            && self.core_picker.is_some_and(|p| self.shows_ports_fetch(&p))
+        {
+            self.ports_fetch_for = None;
+        }
         let Some(picker) = &mut self.core_picker else {
             return;
         };

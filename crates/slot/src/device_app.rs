@@ -76,6 +76,7 @@ fn hand_to_port(
 
 pub fn run() {
     slot::boot_time::mark("start");
+    slot::ports::reap_orphan(&slot::ports::group_path());
     let _ = std::thread::Builder::new()
         .name("slot-fonts".into())
         .spawn(slot_ui::warm_fonts);

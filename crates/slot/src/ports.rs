@@ -481,6 +481,67 @@ pub fn last_words(log: &str) -> Option<String> {
     Some(line)
 }
 
+/// Where a port's output goes: `Logs/ports.log`, last game only.
+pub fn log_path(root: &Path) -> PathBuf {
+    crate::root::logs_dir(root).join("ports.log")
+}
+
+/// How big a port's log may grow while it plays: one that prints all the
+/// time would otherwise fill the card.
+pub const LOG_CAP: u64 = 4 * 1024 * 1024;
+
+/// How much of the end of a port's log is read for its last words, and kept
+/// when the log is cut back.
+pub const LOG_TAIL: u64 = 64 * 1024;
+
+/// The last `LOG_TAIL` bytes of the log at `path`, as text: a port prints
+/// whatever its game does, which need not be UTF-8.
+pub fn log_tail(path: &Path) -> Option<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(LOG_TAIL)))
+        .ok()?;
+    let mut bytes = Vec::with_capacity(len.min(LOG_TAIL) as usize);
+    file.take(LOG_TAIL).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Cuts the log at `path` back to its last `LOG_TAIL` bytes once it is over
+/// `cap`. The port writes to it appending, so what it writes next goes
+/// after what is kept. Returns whether it cut.
+pub fn cap_log(path: &Path, cap: u64) -> bool {
+    use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(path)
+    else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len <= cap {
+        return false;
+    }
+    let keep = LOG_TAIL.min(cap);
+    let mut tail = Vec::with_capacity(keep as usize);
+    let read = file
+        .seek(SeekFrom::Start(len - keep))
+        .and_then(|_| (&mut file).take(keep).read_to_end(&mut tail));
+    if read.is_err() {
+        return false;
+    }
+    let cut = file.set_len(0).and_then(|()| file.write_all(&tail));
+    if let Err(e) = cut {
+        eprintln!("slot: ports: {}: {e}", path.display());
+    }
+    true
+}
+
 fn strip_colours(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars();
@@ -1188,7 +1249,224 @@ fn fetch_runtime(root: &Path, progress: &Progress) -> Result<usize, String> {
 }
 
 #[cfg(unix)]
+pub use group::{
+    drain, forget_group, group_path, reap_orphan, record_group, running, Quitting, QUIT_GRACE,
+};
+#[cfg(unix)]
 pub use runner::play;
+
+/// A port runs in a process group of its own: its script's bash leads it,
+/// with the game, gptokeyb and whatever else the script starts.
+#[cfg(unix)]
+mod group {
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    /// How long a port has to quit once asked, before it is killed: for the
+    /// game to save and its script to tidy up after it.
+    pub const QUIT_GRACE: Duration = Duration::from_secs(3);
+    /// How long what a script left running has to go once the script ended.
+    const LEFT_GRACE: Duration = Duration::from_secs(1);
+    /// How long to wait for a killed group to be gone.
+    const KILLED_WAIT: Duration = Duration::from_millis(500);
+    const POLL: Duration = Duration::from_millis(20);
+
+    /// What is asked to quit is the game, and not the shells that run it:
+    /// a script that is signalled stops at once, without its own tidying up
+    /// after the game (unmounting the runtimes it mounted, `pm_finish`).
+    /// Nor `tee`, which ports log through: the script writing on after it
+    /// went would die of a broken pipe. Both end by themselves once the game
+    /// has.
+    const SPARED: &[&str] = &["bash", "sh", "dash", "ash", "tee"];
+
+    pub fn signal(pgid: libc::pid_t, sig: libc::c_int) {
+        unsafe { libc::kill(-pgid, sig) };
+    }
+
+    /// A process in a group: its pid, its name, and whether it is only a
+    /// zombie no one has reaped yet.
+    struct Member {
+        pid: libc::pid_t,
+        comm: String,
+        zombie: bool,
+    }
+
+    /// What is in the group `pgid`, from /proc. `None` without /proc.
+    fn members(pgid: libc::pid_t) -> Option<Vec<Member>> {
+        let dir = std::fs::read_dir("/proc").ok()?;
+        let mut found = Vec::new();
+        for entry in dir.filter_map(Result::ok) {
+            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+                continue;
+            };
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            // "pid (comm) state ppid pgrp ...": the name may hold anything,
+            // parentheses too, so it ends at the last one.
+            let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+                continue;
+            };
+            let mut rest = stat[close + 1..].split_whitespace();
+            let state = rest.next().unwrap_or("");
+            let pgrp = rest.nth(1).and_then(|p| p.parse::<libc::pid_t>().ok());
+            if pgrp == Some(pgid) {
+                found.push(Member {
+                    pid,
+                    comm: stat[open + 1..close].to_string(),
+                    zombie: state == "Z",
+                });
+            }
+        }
+        Some(found)
+    }
+
+    /// Whether anything of the group `pgid` still runs. A zombie does not:
+    /// once its script is gone, what it left is reaped by whoever took it.
+    pub fn running(pgid: libc::pid_t) -> bool {
+        if unsafe { libc::kill(-pgid, 0) } != 0 {
+            return false;
+        }
+        members(pgid).is_none_or(|m| m.iter().any(|m| !m.zombie))
+    }
+
+    /// The port in the group `pgid`, asked to quit: it has `grace` to, and
+    /// is killed after, once.
+    pub struct Quitting {
+        pgid: libc::pid_t,
+        at: Instant,
+        grace: Duration,
+        killed: Option<Instant>,
+    }
+
+    impl Quitting {
+        /// Asks the port to quit: SIGTERM to all of the group but its
+        /// shells and `tee`, or to all of it when there is nothing else.
+        pub fn begin(pgid: libc::pid_t, grace: Duration) -> Quitting {
+            signal(pgid, libc::SIGCONT);
+            let games: Vec<libc::pid_t> = members(pgid)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| !m.zombie && !SPARED.contains(&m.comm.as_str()))
+                .map(|m| m.pid)
+                .collect();
+            match games.is_empty() {
+                true => signal(pgid, libc::SIGTERM),
+                false => {
+                    for pid in games {
+                        unsafe { libc::kill(pid, libc::SIGTERM) };
+                    }
+                }
+            }
+            Quitting {
+                pgid,
+                at: Instant::now(),
+                grace,
+                killed: None,
+            }
+        }
+
+        /// `begin` with slot's grace.
+        pub fn asked(pgid: libc::pid_t) -> Quitting {
+            Quitting::begin(pgid, QUIT_GRACE)
+        }
+
+        /// Kills the group once its grace is over. Returns whether it did
+        /// so now; it does only once.
+        pub fn tick(&mut self) -> bool {
+            if self.killed.is_some() || self.at.elapsed() < self.grace {
+                return false;
+            }
+            eprintln!("slot: ports: did not quit, killing it");
+            signal(self.pgid, libc::SIGKILL);
+            self.killed = Some(Instant::now());
+            true
+        }
+
+        /// Whether it had to be killed.
+        pub fn killed(&self) -> bool {
+            self.killed.is_some()
+        }
+    }
+
+    /// Once the script of the group `pgid` has ended, waits for the rest of
+    /// the group to go, as long as `quitting` grants, and kills it after.
+    /// Without, the script ended by itself: what it left running, gptokeyb
+    /// as often as not, is asked to quit now and has a moment to.
+    pub fn drain(pgid: libc::pid_t, quitting: Option<&mut Quitting>) {
+        let mut left;
+        let quitting = match quitting {
+            Some(q) => q,
+            None => {
+                if !running(pgid) {
+                    return;
+                }
+                signal(pgid, libc::SIGCONT);
+                signal(pgid, libc::SIGTERM);
+                left = Quitting {
+                    pgid,
+                    at: Instant::now(),
+                    grace: LEFT_GRACE,
+                    killed: None,
+                };
+                &mut left
+            }
+        };
+        while running(pgid) {
+            quitting.tick();
+            if quitting.killed.is_some_and(|at| at.elapsed() > KILLED_WAIT) {
+                eprintln!("slot: ports: its group is still there after being killed");
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Where slot notes the group of the port it is running, so that a slot
+    /// started again after it died stops a port left running without it,
+    /// holding the screen, the sound and the buttons.
+    pub fn group_path() -> PathBuf {
+        PathBuf::from("/tmp/slot-port-group")
+    }
+
+    pub fn record_group(path: &Path, pgid: libc::pid_t) {
+        if let Err(e) = std::fs::write(path, format!("{pgid}\n")) {
+            eprintln!("slot: ports: {}: {e}", path.display());
+        }
+    }
+
+    pub fn forget_group(path: &Path) {
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Run as slot starts: stops the port a slot before this one left
+    /// running, as `record_group` noted it, if it still runs and is a port,
+    /// one with slot's environment. Returns whether there was one.
+    pub fn reap_orphan(path: &Path) -> bool {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return false;
+        };
+        forget_group(path);
+        let Ok(pgid) = text.trim().parse::<libc::pid_t>() else {
+            return false;
+        };
+        if pgid <= 1 || pgid == unsafe { libc::getpgrp() } || !running(pgid) {
+            return false;
+        }
+        let a_port = members(pgid).unwrap_or_default().iter().any(|m| {
+            std::fs::read(format!("/proc/{}/environ", m.pid)).is_ok_and(|env| {
+                env.split(|&b| b == 0)
+                    .any(|v| v.starts_with(b"SLOT_PORT_MESSAGE="))
+            })
+        });
+        if !a_port {
+            return false;
+        }
+        eprintln!("slot: ports: a port was left running, stopping it");
+        drain(pgid, Some(&mut Quitting::asked(pgid)));
+        true
+    }
+}
 
 #[cfg(unix)]
 mod runner {
@@ -1204,6 +1482,7 @@ mod runner {
     use slot_power::Platform as _;
     use slot_store::SlotState;
 
+    use super::group::signal;
     use super::*;
     use crate::input::evdev::{decode, Hat, Keymap, EVENT_BYTES, EV_SW, SW_LID};
     use crate::pico8_hud::{output_volume, Levels};
@@ -1214,8 +1493,6 @@ mod runner {
     const PSY: &str = "/sys/class/power_supply";
     const DISP: &str = "/sys/class/disp/disp/attr";
     const LINEOUT: &str = "lineout volume";
-    /// How long a port has to quit once asked, before it is killed.
-    const QUIT_GRACE: Duration = Duration::from_secs(3);
     const SAVE_AFTER_MS: Millis = 1000;
 
     /// Plays the port `script` and returns once it has quit, with the line
@@ -1226,6 +1503,10 @@ mod runner {
     pub fn play(root: &Path, script: &Path, seated: Option<Still>) -> bool {
         if !installed(root) {
             eprintln!("slot: ports: no runtime in {}", runtime_dir(root).display());
+            Message::default().last_say("The ports runtime is not on the card.");
+            if let Some(s) = &seated {
+                s.show();
+            }
             return false;
         }
         let _ = std::fs::create_dir_all(home_dir(root));
@@ -1271,13 +1552,22 @@ mod runner {
             Ok(child) => child,
             Err(e) => {
                 eprintln!("slot: ports: {}: {e}", bash(root).display());
+                message.last_say(&format!("The port could not start: {e}"));
+                if let Some(s) = &seated {
+                    s.show();
+                }
                 screen.restore();
                 sound.restore();
                 return false;
             }
         };
         let pgid = child.id() as libc::pid_t;
-        let (status, powered_off) = watch(
+        record_group(&group_path(), pgid);
+        let Ended {
+            status,
+            powered_off,
+            mut quitting,
+        } = watch(
             &mut child,
             pgid,
             keymap,
@@ -1289,27 +1579,24 @@ mod runner {
             seated.as_ref(),
             &mut message,
         );
-        // gptokeyb and whatever else the script left running go with it.
-        signal(pgid, libc::SIGCONT);
-        signal(pgid, libc::SIGTERM);
-        std::thread::sleep(Duration::from_millis(100));
-        signal(pgid, libc::SIGKILL);
+        // gptokeyb and whatever else the script left running go with it,
+        // and a port asked to quit has the rest of its grace to.
+        drain(pgid, quitting.as_mut());
+        forget_group(&group_path());
         eprintln!("slot: ports: exited {status}");
         // It stopped before it showed anything, and said nothing about why:
-        // show what it last printed, as a crash or a missing library.
+        // show what it last printed, as a crash or a missing library. Not
+        // when it was asked to stop before it got that far.
         let drew = match (&loading, Still::take()) {
             (Some(loading), Some(now)) => !loading.same(&now),
             _ => true,
         };
-        if !powered_off && !drew && message.shown.is_none() {
-            let logs = crate::root::logs_dir(root).join("ports.log");
-            let words = std::fs::read_to_string(logs)
-                .ok()
+        if !powered_off && quitting.is_none() && !drew && message.shown.is_none() {
+            let words = log_tail(&log_path(root))
                 .and_then(|log| last_words(&log))
                 .unwrap_or_else(|| "It stopped before it started.".into());
             eprintln!("slot: ports: it stopped saying: {words}");
-            message.say(Some(words));
-            std::thread::sleep(LAST_WORDS);
+            message.last_say(&words);
         }
         if let Some(s) = &seated {
             match (powered_off, Still::take()) {
@@ -1409,23 +1696,22 @@ mod runner {
             })
     }
 
-    /// Where a port's output goes: `Logs/ports.log`, last game only.
+    /// The port's output, `log_path`, emptied for it. It appends, so that
+    /// `cap_log` can cut it back while it plays.
     fn log_file(root: &Path) -> Option<File> {
-        let logs = crate::root::logs_dir(root);
-        let _ = std::fs::create_dir_all(&logs);
-        File::create(logs.join("ports.log"))
+        let _ = std::fs::create_dir_all(crate::root::logs_dir(root));
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path(root))
+            .and_then(|log| log.set_len(0).map(|()| log))
             .map_err(|e| eprintln!("slot: ports: log: {e}"))
             .ok()
     }
 
-    fn signal(pgid: libc::pid_t, sig: libc::c_int) {
-        unsafe { libc::kill(-pgid, sig) };
-    }
+    /// How often the log is looked at while the port plays.
+    const LOG_CHECK: Duration = Duration::from_secs(1);
 
-    /// Waits for the port, reading the buttons it leaves alone, as the
-    /// runner of the owner's PICO-8 does: holding MENU asks it to quit,
-    /// POWER and the lid stop it with the screen off, and the volume keys
-    /// and the brightness and blue light shortcuts work as in slot.
     /// A port's message on its loading screen: shown when the port gives
     /// one, taken off again when it closes it.
     #[derive(Default)]
@@ -1443,6 +1729,15 @@ mod runner {
             let now = read_message(path);
             if now != self.shown {
                 self.say(now);
+            }
+        }
+
+        /// Says `text` and leaves it up a while, as the last thing before
+        /// slot is back.
+        fn last_say(&mut self, text: &str) {
+            self.say(Some(text.to_string()));
+            if self.under.is_some() {
+                std::thread::sleep(LAST_WORDS);
             }
         }
 
@@ -1471,6 +1766,18 @@ mod runner {
         }
     }
 
+    /// How a port ended: bash's exit code, whether it already powered off
+    /// into the seated floppy, and whether the owner asked it to quit.
+    struct Ended {
+        status: i32,
+        powered_off: bool,
+        quitting: Option<Quitting>,
+    }
+
+    /// Waits for the port's script, reading the buttons it leaves alone, as
+    /// the runner of the owner's PICO-8 does: holding MENU asks it to quit,
+    /// POWER and the lid stop it with the screen off, and the volume keys
+    /// and the brightness and blue light shortcuts work as in slot.
     #[allow(clippy::too_many_arguments)]
     fn watch(
         child: &mut Child,
@@ -1483,7 +1790,7 @@ mod runner {
         sound: &Sound,
         seated: Option<&Still>,
         message: &mut Message,
-    ) -> (i32, bool) {
+    ) -> Ended {
         let mut powered_off = false;
         let nodes: Vec<PathBuf> = keymap.pick_devices(Path::new(DEV), Path::new(SYS));
         let files: Vec<File> = nodes.iter().filter_map(|n| File::open(n).ok()).collect();
@@ -1508,24 +1815,34 @@ mod runner {
         );
         let mut levels = Levels::default();
         let mut unsaved: Option<Millis> = None;
-        let mut quitting: Option<Instant> = None;
+        let mut quitting: Option<Quitting> = None;
         let began = Instant::now();
+        let mut log_checked = began;
         let mut buf = [0u8; EVENT_BYTES * 16];
         loop {
             if let Ok(Some(status)) = child.try_wait() {
-                return (status.code().unwrap_or(-1), powered_off);
+                return Ended {
+                    status: status.code().unwrap_or(-1),
+                    powered_off,
+                    quitting,
+                };
             }
             if !sleep.asleep && quitting.is_none() {
                 message.follow(&message_path());
             }
-            if let Some(at) = quitting {
-                if at.elapsed() > QUIT_GRACE {
-                    eprintln!("slot: ports: did not quit, killing it");
-                    signal(pgid, libc::SIGKILL);
+            if let Some(q) = &mut quitting {
+                q.tick();
+            }
+            if log_checked.elapsed() >= LOG_CHECK {
+                log_checked = Instant::now();
+                if cap_log(&log_path(root), LOG_CAP) {
+                    eprintln!("slot: ports: its log grew past {LOG_CAP} bytes, cut it back");
                 }
             }
+            // A port quitting is not put to sleep: stopped, it could not
+            // save in its grace.
             if let Some(shut) = hall.as_deref().and_then(read_hall) {
-                if lid_moved(&mut lid_shut, shut) {
+                if lid_moved(&mut lid_shut, shut) && quitting.is_none() {
                     sleep.set(shut, platform, state);
                 }
             }
@@ -1550,7 +1867,7 @@ mod runner {
                 for ev in buf[..read].chunks_exact(EVENT_BYTES).filter_map(decode) {
                     if ev.kind == EV_SW && ev.code == SW_LID {
                         let shut = ev.value != 0;
-                        if lid_moved(&mut lid_shut, shut) {
+                        if lid_moved(&mut lid_shut, shut) && quitting.is_none() {
                             sleep.set(shut, platform, state);
                         }
                         continue;
@@ -1561,7 +1878,9 @@ mod runner {
                     };
                     for raw in raws {
                         if raw == RawEvent::Down(Btn::Power) {
-                            sleep.set(!sleep.asleep, platform, state);
+                            if quitting.is_none() {
+                                sleep.set(!sleep.asleep, platform, state);
+                            }
                             continue;
                         }
                         actions.extend(gestures.feed(raw, now));
@@ -1589,10 +1908,10 @@ mod runner {
                             None => s.show(),
                         }
                         powered_off = true;
-                        signal(pgid, libc::SIGCONT);
                     }
-                    signal(pgid, libc::SIGTERM);
-                    quitting = Some(Instant::now());
+                    // The game is asked, and the script lives on to tidy up
+                    // after it: see `Quitting`.
+                    quitting = Some(Quitting::asked(pgid));
                     break;
                 }
                 let headphones = platform.headphones();

@@ -995,6 +995,8 @@ fn a_ports_message_comes_through_mod_slot_and_goes_again() {
         ports::read_message(&message).as_deref(),
         Some("Game files not found. See README.md for installation instructions.")
     );
+    // Written beside it and moved over it, so never seen half written.
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2, "nothing left beside it");
     run("pm_platform_helper ./game");
     assert_eq!(ports::read_message(&message), None, "the game starting closes it");
     run("pm_message 'Patching' && pm_message_close");
@@ -1030,6 +1032,218 @@ fn a_ports_message_goes_on_a_dark_band_over_the_loading_dots() {
     assert!(px(&rows, 60, 445) < 60, "the band is dark");
     let band = &rows[stride * 413..stride * 472];
     assert!(band.chunks_exact(4).any(|p| p[0] > 200), "there is writing");
+}
+
+/// A stand-in for a game: bash under another name, as the game's own
+/// binary would be, running `body`.
+#[cfg(unix)]
+fn game_in(dir: &Path) -> std::path::PathBuf {
+    let game = dir.join("game");
+    let bash = ["/bin/bash", "/usr/bin/bash"]
+        .into_iter()
+        .find(|b| Path::new(b).is_file())
+        .expect("bash");
+    std::fs::copy(bash, &game).unwrap();
+    game
+}
+
+/// Runs `script` with bash in a process group of its own, as slot runs a
+/// port, with `$D` the folder and `$GAME` the stand-in.
+#[cfg(unix)]
+fn port_group(dir: &Path, script: &str) -> (std::process::Child, i32) {
+    use std::os::unix::process::CommandExt as _;
+    let child = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .env("D", dir)
+        .env("GAME", game_in(dir))
+        .env("SLOT_PORT_MESSAGE", dir.join("message"))
+        .stdin(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pgid = child.id() as i32;
+    (child, pgid)
+}
+
+#[cfg(unix)]
+fn wait_for(path: &Path, text: &str) {
+    let began = std::time::Instant::now();
+    while !std::fs::read_to_string(path).is_ok_and(|t| t.contains(text)) {
+        assert!(began.elapsed().as_secs() < 10, "{text} never came");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// What `watch` and `play` do with a port asked to quit: tick it until its
+/// script has ended, then wait for the rest of its group.
+#[cfg(unix)]
+fn quit(child: &mut std::process::Child, pgid: i32, mut q: ports::Quitting) -> ports::Quitting {
+    let mut kills = 0;
+    while child.try_wait().unwrap().is_none() {
+        kills += usize::from(q.tick());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    ports::drain(pgid, Some(&mut q));
+    kills += usize::from(q.tick());
+    assert!(kills <= 1, "killed {kills} times");
+    assert!(!ports::running(pgid), "the whole group is gone");
+    q
+}
+
+#[cfg(unix)]
+#[test]
+fn a_port_asked_to_quit_saves_and_its_script_tidies_up_after_it() {
+    let d = TempDir::new().unwrap();
+    let out = d.path().join("out");
+    // As a port: logging through tee, the game in the foreground with
+    // gptokeyb beside it, and tidying up once the game is gone.
+    let script = r#"
+        exec > >(tee "$D/log") 2>&1
+        "$GAME" -c 'while :; do sleep 0.05; done' &
+        "$GAME" -c 'trap "sleep 0.5; echo saved >> \"$D/out\"; exit 0" TERM
+                    echo ready >> "$D/out"
+                    while :; do sleep 0.05; done'
+        echo "unmounting"
+        echo tidied >> "$D/out"
+    "#;
+    let (mut child, pgid) = port_group(d.path(), script);
+    wait_for(&out, "ready");
+    let began = std::time::Instant::now();
+    let q = quit(&mut child, pgid, ports::Quitting::asked(pgid));
+    assert!(!q.killed(), "it quit in its grace");
+    assert!(began.elapsed() >= std::time::Duration::from_millis(500), "it had time to save");
+    assert!(began.elapsed() < ports::QUIT_GRACE);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "ready\nsaved\ntidied\n");
+    assert!(child.wait().unwrap().success(), "the script ended by itself");
+    wait_for(&d.path().join("log"), "unmounting");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_port_that_will_not_quit_is_killed_once_after_its_grace() {
+    let d = TempDir::new().unwrap();
+    let out = d.path().join("out");
+    let script = r#"
+        "$GAME" -c 'trap "" TERM; echo ready >> "$D/out"; while :; do sleep 0.05; done'
+        echo tidied >> "$D/out"
+    "#;
+    let (mut child, pgid) = port_group(d.path(), script);
+    wait_for(&out, "ready");
+    let grace = std::time::Duration::from_millis(300);
+    let began = std::time::Instant::now();
+    let q = quit(&mut child, pgid, ports::Quitting::begin(pgid, grace));
+    assert!(q.killed());
+    assert!(began.elapsed() >= grace);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "ready\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_port_left_running_goes_with_it() {
+    let d = TempDir::new().unwrap();
+    // gptokeyb, which the script forgot to stop.
+    let script = r#"
+        "$GAME" -c 'echo ready >> "$D/out"; while :; do sleep 0.05; done' &
+        while [ ! -s "$D/out" ]; do sleep 0.01; done
+    "#;
+    let (mut child, pgid) = port_group(d.path(), script);
+    assert!(child.wait().unwrap().success());
+    assert!(ports::running(pgid), "gptokeyb runs on");
+    ports::drain(pgid, None);
+    assert!(!ports::running(pgid));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_port_left_running_by_a_slot_that_died_is_stopped_as_slot_starts() {
+    let d = TempDir::new().unwrap();
+    let note = d.path().join("group");
+    let (mut port, pgid) = port_group(d.path(), r#"echo ready > "$D/out"; sleep 30"#);
+    wait_for(&d.path().join("out"), "ready");
+    ports::record_group(&note, pgid);
+    assert!(ports::reap_orphan(&note));
+    assert!(!note.exists(), "the note goes with it");
+    assert!(!ports::running(pgid));
+    port.wait().unwrap();
+
+    // Nothing to stop: the group is gone, or the note says nothing.
+    ports::record_group(&note, pgid);
+    assert!(!ports::reap_orphan(&note));
+    assert!(!note.exists());
+    std::fs::write(&note, "not a group").unwrap();
+    assert!(!ports::reap_orphan(&note));
+    assert!(!ports::reap_orphan(&note), "no note");
+
+    // A group that is no port, with the number a port had: left alone.
+    use std::os::unix::process::CommandExt as _;
+    let mut other = std::process::Command::new("sleep")
+        .arg("30")
+        .env_remove("SLOT_PORT_MESSAGE")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let other_group = other.id() as i32;
+    ports::record_group(&note, other_group);
+    assert!(!ports::reap_orphan(&note));
+    assert!(ports::running(other_group), "not a port's");
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+#[test]
+fn a_ports_last_words_are_read_from_the_end_of_its_log_whatever_it_printed() {
+    let d = TempDir::new().unwrap();
+    let log = d.path().join("ports.log");
+    let mut bytes = b"Starting\n\xff\xfe\x00 binary noise\n".to_vec();
+    bytes.extend(b"./game: error while loading shared libraries: lib\xe9.so\n");
+    std::fs::write(&log, &bytes).unwrap();
+    let tail = ports::log_tail(&log).unwrap();
+    assert_eq!(
+        ports::last_words(&tail).as_deref(),
+        Some("./game: error while loading shared libraries: lib\u{fffd}.so")
+    );
+
+    // Of a long log, only the end is read.
+    let mut long = std::fs::File::create(&log).unwrap();
+    for _ in 0..20_000 {
+        long.write_all(b"frame took 16 ms\n").unwrap();
+    }
+    long.write_all(b"Segmentation fault\n").unwrap();
+    drop(long);
+    let tail = ports::log_tail(&log).unwrap();
+    assert!(tail.len() as u64 <= ports::LOG_TAIL);
+    assert_eq!(ports::last_words(&tail).as_deref(), Some("Segmentation fault"));
+    assert_eq!(ports::log_tail(&d.path().join("none")), None);
+}
+
+#[test]
+fn a_ports_log_is_cut_back_to_its_end_once_it_grows_too_big() {
+    let d = TempDir::new().unwrap();
+    let log = d.path().join("ports.log");
+    // The port's end of it, which appends.
+    let mut port = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .unwrap();
+    let cap = 3 * ports::LOG_TAIL;
+    for _ in 0..(cap / 16) {
+        port.write_all(b"frame took 16ms").unwrap();
+        port.write_all(b"\n").unwrap();
+    }
+    assert!(!ports::cap_log(&log, cap), "not over it yet");
+    port.write_all(b"still going\n").unwrap();
+    assert!(ports::cap_log(&log, cap));
+    assert_eq!(std::fs::metadata(&log).unwrap().len(), ports::LOG_TAIL);
+    let tail = ports::log_tail(&log).unwrap();
+    assert_eq!(ports::last_words(&tail).as_deref(), Some("still going"));
+    // What the port writes next comes after what was kept.
+    port.write_all(b"Segmentation fault\n").unwrap();
+    let all = std::fs::read_to_string(&log).unwrap();
+    assert!(all.ends_with("still going\nSegmentation fault\n"));
+    assert_eq!(all.len() as u64, ports::LOG_TAIL + 19);
+    assert!(!ports::cap_log(&log, cap));
 }
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
