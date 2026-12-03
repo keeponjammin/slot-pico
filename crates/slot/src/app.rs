@@ -11241,7 +11241,8 @@ impl App {
         if platform == Platform::Ports && crate::ports::is_portmaster(&rom) && self.kid_locked() {
             return self.refuse();
         }
-        if platform == Platform::Ports && self.root.as_ref().is_some_and(|r| !crate::ports::ready_for(r, &rom)) {
+        // No port starts while the runtime is being replaced under it.
+        if platform == Platform::Ports && (self.ports_fetch.is_some() || self.root.as_ref().is_some_and(|r| !crate::ports::ready_for(r, &rom))) {
             return self.get_ports_runtime();
         }
         if outside && !self.can_hand_off(at) {

@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use slot_store::{BLUE_LIGHT_MAX, VOLUME_MAX};
 
@@ -44,9 +45,28 @@ pub fn portmaster_dir(root: &Path) -> PathBuf {
     runtime_dir(root).join("PortMaster")
 }
 
-/// Whether the runtime is on the card, so a port can run.
+/// Put in the runtime last, once everything else in it is on the card: a
+/// runtime without it was cut off as it went in.
+pub const WHOLE: &str = ".whole";
+
+/// Whether the runtime is on the card, whole, so a port can run.
 pub fn installed(root: &Path) -> bool {
-    bash(root).is_file() && portmaster_dir(root).join("control.txt").is_file()
+    let dir = runtime_dir(root);
+    bash(root).is_file()
+        && portmaster_dir(root).join("control.txt").is_file()
+        && (dir.join(WHOLE).is_file() || unmarked_whole(&dir))
+}
+
+/// A runtime unpacked before slot marked them whole. Each went in whole, as
+/// `PORTS.part` renamed into place, but was put on the card only after: one
+/// a card lost power under can hold its files at no length. Taken as whole
+/// when what slot reads of it holds something, so a card that has played
+/// ports goes on playing them without Wi-Fi.
+fn unmarked_whole(dir: &Path) -> bool {
+    let full = |p: PathBuf| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0);
+    full(dir.join("bin").join("bash"))
+        && full(dir.join("PortMaster").join("control.txt"))
+        && full(dir.join("VERSION"))
 }
 
 /// The runtime's generation this slot was made with. A runtime of an older
@@ -98,10 +118,11 @@ pub fn is_portmaster(path: &Path) -> bool {
         .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(PORTMASTER_FILE))
 }
 
-/// Run on every boot: puts the PortMaster cart on the Ports shelf once, on
-/// every card, and its label beside it while it has none, and labels ports
-/// that have none.
+/// Run on every boot: puts right a runtime cut off as it was replaced, puts
+/// the PortMaster cart on the Ports shelf once, on every card, and its label
+/// beside it while it has none, and labels ports that have none.
 pub fn stock_shelf(root: &Path) {
+    recover_runtime(root);
     let cart = ports_dir(root).join(PORTMASTER_FILE);
     let stocked = root.join(PORTMASTER_STOCKED);
     if !stocked.exists() {
@@ -501,39 +522,160 @@ pub fn enhance_bright(dim: u8) -> u8 {
 /// The runtime's zip, as every release of the fork carries it.
 pub const RUNTIME_ZIP: &str = "ports-runtime.zip";
 const RELEASES: &str = "https://github.com/keeponjammin/slot-pico/releases";
+/// Gets the runtime from releases somewhere else than the fork's, with the
+/// same layout: for a mirror, or a server of a test's own.
+pub const RELEASES_VAR: &str = "SLOT_PORTS_RELEASES";
 
 /// Where to get the runtime for slot `version`: its own release's, then the
 /// newest release's, for a slot built between releases.
 pub fn runtime_urls(version: &str) -> [String; 2] {
+    urls_at(RELEASES, version)
+}
+
+fn urls_at(releases: &str, version: &str) -> [String; 2] {
     [
-        format!("{RELEASES}/download/v{version}/{RUNTIME_ZIP}"),
-        format!("{RELEASES}/latest/download/{RUNTIME_ZIP}"),
+        format!("{releases}/download/v{version}/{RUNTIME_ZIP}"),
+        format!("{releases}/latest/download/{RUNTIME_ZIP}"),
     ]
 }
 
-/// Unpacks the runtime's zip, whose every entry lies in `BIOS/PORTS`, into
-/// `BIOS/PORTS.part`, and only once that is whole puts it in place of
-/// `BIOS/PORTS`: a card pulled halfway never holds half a runtime. Returns
-/// how many files it wrote.
-pub fn unpack_runtime(root: &Path, zip: &[u8]) -> Result<usize, String> {
-    unpack_runtime_counted(root, zip, &mut |_, _| {})
+/// Where the SHA-256 of the zip at `url` is: beside it, as each release
+/// carries `ports-runtime.zip.sha256` with the zip. The newest release's
+/// zip is checked against the newest release's own.
+pub fn checksum_url(url: &str) -> String {
+    format!("{url}.sha256")
 }
 
-/// `unpack_runtime`, saying after each entry how many of how many are done.
-pub fn unpack_runtime_counted(
-    root: &Path,
-    zip: &[u8],
-    report: &mut dyn FnMut(usize, usize),
-) -> Result<usize, String> {
-    use std::io::Write as _;
+/// The SHA-256 in a file `sha256sum` wrote: 64 hex digits, then the name of
+/// the file it is of.
+pub fn parse_checksum(text: &str) -> Option<[u8; 32]> {
+    let hex = text.split_whitespace().next()?;
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut sum = [0u8; 32];
+    for (i, byte) in sum.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(sum)
+}
 
-    let mut archive =
-        zip::ZipArchive::new(std::io::Cursor::new(zip)).map_err(|e| format!("not a zip: {e}"))?;
+fn hex(sum: &[u8; 32]) -> String {
+    sum.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The most one file of the runtime may unpack to, and all of it together:
+/// well over what the runtime is, well short of filling a card.
+pub const ENTRY_MAX: u64 = 64 * 1024 * 1024;
+pub const UNPACKED_MAX: u64 = 512 * 1024 * 1024;
+
+/// Puts right what replacing the runtime was cut off in, as slot starts and
+/// before it replaces one again. The new runtime goes in whole as
+/// `PORTS.part`; the old one steps aside as `PORTS.old` and the new one
+/// takes its place; then what PortMaster got since moves over from the old.
+/// So `PORTS.part` never holds more than the zip did, and goes; `PORTS.old`
+/// without `PORTS` is the runtime that was, which comes back; and
+/// `PORTS.old` beside `PORTS` still holds some of what PortMaster got, which
+/// moves over as it would have before the old one goes.
+pub fn recover_runtime(root: &Path) {
     let dir = runtime_dir(root);
     let part = dir.with_extension("part");
-    let _ = std::fs::remove_dir_all(&part);
+    let old = dir.with_extension("old");
+    if part.exists() {
+        eprintln!("slot: ports: removing a runtime cut off as it went in");
+        let _ = std::fs::remove_dir_all(&part);
+    }
+    if !old.is_dir() {
+        return;
+    }
+    if !dir.exists() {
+        match std::fs::rename(&old, &dir) {
+            Ok(()) => eprintln!("slot: ports: put the runtime back from {}", old.display()),
+            Err(e) => eprintln!("slot: ports: {}: {e}", old.display()),
+        }
+        return;
+    }
+    if carry_over(&old.join("PortMaster"), &dir.join("PortMaster")) {
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    write_out(&dir);
+}
+
+/// Unpacks the runtime's zip, whose every entry lies in `BIOS/PORTS`, into
+/// `BIOS/PORTS.part`, and only once that is whole and on the card puts it in
+/// place of `BIOS/PORTS`: a card pulled halfway never holds half a runtime.
+/// Returns how many files it wrote.
+pub fn unpack_runtime(root: &Path, zip: &[u8]) -> Result<usize, String> {
+    unpack_runtime_from(root, std::io::Cursor::new(zip), &mut |_, _| {})
+}
+
+/// `unpack_runtime` of a zip read as it goes, as from its file, saying after
+/// each entry how many of how many are done.
+pub fn unpack_runtime_from<R: std::io::Read + std::io::Seek>(
+    root: &Path,
+    zip: R,
+    report: &mut dyn FnMut(usize, usize),
+) -> Result<usize, String> {
+    recover_runtime(root);
+    let dir = runtime_dir(root);
+    let part = dir.with_extension("part");
+    let unpacked = unpack_into(&part, zip, report).and_then(|files| {
+        // Everything on the card before it is marked whole, and the mark on
+        // the card before the runtime takes the old one's place.
+        write_out(&part);
+        std::fs::write(part.join(WHOLE), b"whole\n")
+            .map_err(|e| format!("{}: {e}", part.join(WHOLE).display()))?;
+        write_out(&part);
+        Ok(files)
+    });
+    let files = match unpacked {
+        Ok(files) => files,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&part);
+            return Err(e);
+        }
+    };
+    let old = dir.with_extension("old");
+    let had = dir.exists();
+    if had {
+        if let Err(e) = std::fs::rename(&dir, &old) {
+            let _ = std::fs::remove_dir_all(&part);
+            return Err(format!("{}: {e}", dir.display()));
+        }
+    }
+    if let Err(e) = std::fs::rename(&part, &dir) {
+        if had {
+            let _ = std::fs::rename(&old, &dir);
+        }
+        let _ = std::fs::remove_dir_all(&part);
+        return Err(format!("{}: {e}", part.display()));
+    }
+    // What PortMaster got since, its settings, the runtimes ports asked
+    // for, its themes, goes on in the new runtime. Only once all of it has
+    // moved does the old one go: until then `recover_runtime` finishes it.
+    if had && carry_over(&old.join("PortMaster"), &dir.join("PortMaster")) {
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    write_out(&dir);
+    Ok(files)
+}
+
+/// Unpacks the runtime's zip into `part`, which it may leave half written.
+fn unpack_into<R: std::io::Read + std::io::Seek>(
+    part: &Path,
+    zip: R,
+    report: &mut dyn FnMut(usize, usize),
+) -> Result<usize, String> {
+    use std::io::{Read as _, Write as _};
+
+    let mut archive = zip::ZipArchive::new(zip).map_err(|e| format!("not a zip: {e}"))?;
+    let _ = std::fs::remove_dir_all(part);
     let prefix = Path::new("BIOS").join(PLATFORM_DIR);
     let mut files = 0;
+    let mut total = 0u64;
+    // FAT keeps a name as it is written but finds it in any case: two that
+    // differ only in case would be one file, the second over the first.
+    let mut names: std::collections::HashMap<String, PathBuf> = Default::default();
     let entries = archive.len();
     for i in 0..entries {
         report(i, entries);
@@ -548,37 +690,58 @@ pub fn unpack_runtime_counted(
         let Ok(rest) = name.strip_prefix(&prefix) else {
             return Err(format!("{}: not in {}", name.display(), prefix.display()));
         };
+        let mut at = PathBuf::new();
+        for part in rest.components() {
+            at.push(part);
+            let key = at.to_string_lossy().to_lowercase();
+            match names.get(&key) {
+                Some(was) if *was != at => {
+                    return Err(format!(
+                        "{} and {} would be one file on the card",
+                        was.display(),
+                        at.display()
+                    ))
+                }
+                Some(_) if !entry.is_dir() && at == rest => {
+                    return Err(format!("{} is in the zip twice", rest.display()))
+                }
+                Some(_) => {}
+                None => {
+                    names.insert(key, at.clone());
+                }
+            }
+        }
         let out = part.join(rest);
         let io = |e: std::io::Error| format!("{}: {e}", out.display());
         if entry.is_dir() {
             std::fs::create_dir_all(&out).map_err(io)?;
             continue;
         }
+        if entry.size() > ENTRY_MAX {
+            return Err(format!(
+                "{}: {} bytes is too big",
+                rest.display(),
+                entry.size()
+            ));
+        }
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent).map_err(io)?;
         }
         let mut file = std::fs::File::create(&out).map_err(io)?;
-        std::io::copy(&mut entry, &mut file).map_err(io)?;
+        let wrote = std::io::copy(&mut (&mut entry).take(ENTRY_MAX + 1), &mut file).map_err(io)?;
         file.flush().map_err(io)?;
+        total += wrote;
+        if wrote > ENTRY_MAX || total > UNPACKED_MAX {
+            return Err(format!("{}: unpacks to too much", rest.display()));
+        }
         files += 1;
     }
     let whole = part.join("bin").join("bash").is_file()
         && part.join("PortMaster").join("control.txt").is_file();
-    if !whole {
-        let _ = std::fs::remove_dir_all(&part);
-        return Err("the zip holds no ports runtime".into());
+    match whole {
+        true => Ok(files),
+        false => Err("the zip holds no ports runtime".into()),
     }
-    let old = dir.with_extension("old");
-    let _ = std::fs::remove_dir_all(&old);
-    if dir.exists() {
-        // What PortMaster got since, its settings, the runtimes ports
-        // asked for, its themes, goes on in the new runtime.
-        carry_over(&dir.join("PortMaster"), &part.join("PortMaster"));
-        std::fs::rename(&dir, &old).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    std::fs::rename(&part, &dir).map_err(|e| format!("{}: {e}", part.display()))?;
-    let _ = std::fs::remove_dir_all(&old);
-    Ok(files)
 }
 
 /// Waits until what is written under `dir` is on the card.
@@ -597,19 +760,257 @@ fn write_out(dir: &Path) {
 
 /// Moves what is in `old` and not in `new` into `new`, a folder at a time,
 /// looking inside folders both have: what the new runtime brings wins.
-fn carry_over(old: &Path, new: &Path) {
+/// False when something could not move, and is still in `old`.
+fn carry_over(old: &Path, new: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(old) else {
-        return;
+        return true;
     };
+    let mut all = true;
     for entry in entries.filter_map(Result::ok) {
         let to = new.join(entry.file_name());
         let from = entry.path();
         if !to.exists() {
             if let Err(e) = std::fs::rename(&from, &to) {
                 eprintln!("slot: ports: keeping {}: {e}", from.display());
+                all = false;
             }
         } else if from.is_dir() && to.is_dir() {
-            carry_over(&from, &to);
+            all &= carry_over(&from, &to);
+        }
+    }
+    all
+}
+
+/// Where the runtime's zip is downloaded to, named by its SHA-256, and kept
+/// until it is unpacked: a download cut off goes on from where it was.
+pub fn download_dir(root: &Path) -> PathBuf {
+    runtime_dir(root).with_extension("download")
+}
+
+/// The SHA-256 of the file at `path`, read a piece at a time.
+fn sha256_of(path: &Path) -> std::io::Result<[u8; 32]> {
+    use sha2::Digest as _;
+    let mut hash = sha2::Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
+    Ok(hash.finalize().into())
+}
+
+/// Whether the downloaded zip at `zip` is the one whose SHA-256 the release
+/// gave. One that is not is thrown away, to be got again whole.
+pub fn check_download(zip: &Path, sha256: &[u8; 32]) -> Result<(), String> {
+    let got = sha256_of(zip).map_err(|e| format!("{}: {e}", zip.display()))?;
+    if got == *sha256 {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(zip);
+    Err(format!(
+        "{}: its SHA-256 is {}, not {}",
+        zip.display(),
+        hex(&got),
+        hex(sha256)
+    ))
+}
+
+/// What a server sends when asked for a file's bytes from some point on.
+pub enum Answer {
+    /// Those bytes, of a file `size` long when it says.
+    From {
+        size: Option<u64>,
+        body: Box<dyn std::io::Read>,
+    },
+    /// The whole file from its start, as a server that takes no ranges
+    /// sends it, `size` long when it says.
+    Whole {
+        size: Option<u64>,
+        body: Box<dyn std::io::Read>,
+    },
+    /// Nothing: the file ends there.
+    Past,
+}
+
+/// How long a download goes without a byte before it is given up, and how
+/// long it may take in all: slow is fine, stopped is not.
+pub const STALL: Duration = Duration::from_secs(60);
+pub const DOWNLOAD_CAP: Duration = Duration::from_secs(30 * 60);
+/// The most a download may be.
+const DOWNLOAD_MAX: u64 = 256 * 1024 * 1024;
+/// How much of the file each request asks for. A request that has not
+/// brought it all within `STALL` stops, and the next goes on from there.
+const CHUNK: u64 = 4 * 1024 * 1024;
+const RETRY_PAUSE: Duration = Duration::from_secs(2);
+
+/// Downloads into the file at `path`, going on from what it already holds,
+/// a piece at a time: `open` asks for the bytes from a point on. Gives up
+/// once no byte came for `stall`, or it took `cap` in all. Returns how big
+/// the file is.
+pub fn download(
+    path: &Path,
+    open: &mut dyn FnMut(u64) -> Result<Answer, String>,
+    report: &mut dyn FnMut(u64, Option<u64>),
+    stall: Duration,
+    cap: Duration,
+) -> Result<u64, String> {
+    let io = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(io)?;
+    let mut got = file.metadata().map_err(io)?.len();
+    let began = Instant::now();
+    let mut heard = Instant::now();
+    loop {
+        let before = got;
+        let answer = open(got);
+        let why = match take(&mut file, &mut got, answer, report) {
+            Ok(true) => return Ok(got),
+            Ok(false) => None,
+            Err(Taken::Card(e)) => return Err(io(e)),
+            Err(Taken::Server(e)) => Some(e),
+        };
+        if got != before {
+            heard = Instant::now();
+        }
+        if began.elapsed() >= cap {
+            return Err(format!("{got} bytes in {} s, too slow", cap.as_secs()));
+        }
+        if got == before {
+            let waited = heard.elapsed();
+            if waited >= stall {
+                return Err(why.unwrap_or_else(|| format!("nothing for {} s", waited.as_secs())));
+            }
+            std::thread::sleep(RETRY_PAUSE.min(stall - waited));
+        }
+    }
+}
+
+/// Why a piece of a download did not come in.
+enum Taken {
+    /// Writing it on the card failed: no use asking for it again.
+    Card(std::io::Error),
+    Server(String),
+}
+
+/// Writes what `answer` brings into `file` at `got`, true once that is all
+/// of it.
+fn take(
+    file: &mut std::fs::File,
+    got: &mut u64,
+    answer: Result<Answer, String>,
+    report: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<bool, Taken> {
+    use std::io::{Read as _, Seek as _, Write as _};
+
+    let (size, mut body, whole) = match answer.map_err(Taken::Server)? {
+        Answer::Past if *got > 0 => return Ok(true),
+        Answer::Past => return Err(Taken::Server("an empty file".into())),
+        Answer::From { size, body } => (size, body, false),
+        Answer::Whole { size, body } => {
+            file.set_len(0).map_err(Taken::Card)?;
+            *got = 0;
+            (size, body, true)
+        }
+    };
+    file.seek(std::io::SeekFrom::Start(*got))
+        .map_err(Taken::Card)?;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match body.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(Taken::Server(e.to_string())),
+        };
+        if *got + n as u64 > DOWNLOAD_MAX {
+            return Err(Taken::Server("too big".into()));
+        }
+        file.write_all(&buf[..n]).map_err(Taken::Card)?;
+        *got += n as u64;
+        report(*got, size);
+    }
+    Ok(match size {
+        Some(size) => *got >= size,
+        // A whole file without a size is all there is once it ends; a
+        // piece of one is asked on from until the server has no more.
+        None => whole,
+    })
+}
+
+/// "bytes 100-199/37450464": where the bytes sent start, and how big the
+/// whole file is, when the server says.
+pub fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let (span, size) = value.trim().strip_prefix("bytes ")?.split_once('/')?;
+    let (start, _) = span.split_once('-')?;
+    Some((start.trim().parse().ok()?, size.trim().parse().ok()))
+}
+
+/// Asks `url` for its bytes from `from` on, a `CHUNK` at a time. GitHub
+/// sends a release's files from a server that takes ranges.
+fn open_from(agent: &ureq::Agent, url: &str, from: u64) -> Result<Answer, String> {
+    let asked = agent
+        .get(url)
+        .header("Range", format!("bytes={from}-{}", from + CHUNK - 1))
+        .call();
+    let response = match asked {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(416)) => return Ok(Answer::Past),
+        Err(e) => return Err(e.to_string()),
+    };
+    let status = response.status().as_u16();
+    let range = response
+        .headers()
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_range);
+    let length = response.body().content_length();
+    let body = |limit: u64| -> Box<dyn std::io::Read> {
+        Box::new(
+            response
+                .into_body()
+                .into_with_config()
+                .limit(limit)
+                .reader(),
+        )
+    };
+    match (status, range) {
+        (206, Some((start, size))) if start == from => Ok(Answer::From {
+            size,
+            body: body(CHUNK + 1),
+        }),
+        (206, _) => Err(format!("{url}: not the bytes from {from}")),
+        (200, _) => Ok(Answer::Whole {
+            size: length,
+            body: body(DOWNLOAD_MAX),
+        }),
+        (status, _) => Err(format!("{url}: {status}")),
+    }
+}
+
+/// The SHA-256 the release gives of the zip at `url`.
+fn fetch_checksum(agent: &ureq::Agent, url: &str) -> Result<[u8; 32], String> {
+    let url = checksum_url(url);
+    let text = agent
+        .get(&url)
+        .call()
+        .map_err(|e| format!("{url}: {e}"))?
+        .into_body()
+        .into_with_config()
+        .limit(4096)
+        .read_to_string()
+        .map_err(|e| format!("{url}: {e}"))?;
+    parse_checksum(&text).ok_or_else(|| format!("{url}: no SHA-256 in it"))
+}
+
+/// Throws away every download in `dir` but `keep`: one of another zip is no
+/// use to go on with.
+fn tidy_downloads(dir: &Path, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+        if path != keep {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }
@@ -697,29 +1098,57 @@ fn fetch_runtime(root: &Path, progress: &Progress) -> Result<usize, String> {
     }
     update::wait_online().map_err(|e| format!("offline: {e:?}"))?;
     let version = crate::build_info::Build::current().version;
+    let urls = match std::env::var(RELEASES_VAR) {
+        Ok(releases) => urls_at(&releases, version),
+        Err(_) => runtime_urls(version),
+    };
+    // Each request of the download stops after `STALL`, and the next goes
+    // on from where it did.
+    let agent = update::agent(STALL);
+    let downloads = download_dir(root);
     let mut why = String::new();
-    for url in runtime_urls(version) {
+    for url in urls {
         eprintln!("slot: ports: getting the runtime from {url}");
+        let sum = match fetch_checksum(&agent, &url) {
+            Ok(sum) => sum,
+            Err(e) => {
+                eprintln!("slot: ports: {e}");
+                why = e;
+                continue;
+            }
+        };
+        let zip = downloads.join(format!("{}.zip", hex(&sum)));
+        let _ = std::fs::create_dir_all(&downloads);
+        tidy_downloads(&downloads, &zip);
         let mut report = |got: u64, size: Option<u64>| {
             progress.got.store(got, Ordering::Relaxed);
             progress.size.store(size.unwrap_or(0), Ordering::Relaxed);
         };
-        match update::fetch_sized(&url, update::DOWNLOAD_TIMEOUT, &mut report) {
-            Ok(zip) => {
-                let files = unpack_runtime_counted(root, &zip, &mut |done, of| {
-                    progress.entries.store(of as u64, Ordering::Relaxed);
-                    progress.unpacked.store(done as u64, Ordering::Relaxed);
-                })?;
-                eprintln!("slot: ports: runtime unpacked, {files} files");
-                // The card takes a while to write it all: wait for that
-                // here, not where slot next saves something and would stall
-                // as the floppy goes in.
-                write_out(&runtime_dir(root));
-                progress.written_out.store(true, Ordering::Relaxed);
-                return Ok(files);
-            }
-            Err(e) => why = format!("{url}: {e:?}"),
+        let downloaded = download(
+            &zip,
+            &mut |from| open_from(&agent, &url, from),
+            &mut report,
+            STALL,
+            DOWNLOAD_CAP,
+        )
+        .and_then(|_| check_download(&zip, &sum));
+        if let Err(e) = downloaded {
+            why = format!("{url}: {e}");
+            eprintln!("slot: ports: {why}");
+            continue;
         }
+        let file = std::fs::File::open(&zip).map_err(|e| format!("{}: {e}", zip.display()))?;
+        // The card takes a while to write it all: unpacking waits for that
+        // here, not where slot next saves something and would stall as the
+        // floppy goes in.
+        let files = unpack_runtime_from(root, std::io::BufReader::new(file), &mut |done, of| {
+            progress.entries.store(of as u64, Ordering::Relaxed);
+            progress.unpacked.store(done as u64, Ordering::Relaxed);
+        })?;
+        eprintln!("slot: ports: runtime unpacked, {files} files");
+        let _ = std::fs::remove_dir_all(&downloads);
+        progress.written_out.store(true, Ordering::Relaxed);
+        return Ok(files);
     }
     Err(why)
 }
