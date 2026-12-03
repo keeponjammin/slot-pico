@@ -40,3 +40,10 @@ jobs:
           name: ports-runtime.zip
           path: ports-runtime.zip
           if-no-files-found: error
+
+      # The source of what is in the zip, which the release publishes with it.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ports-runtime-sources.tar
+          path: ports-runtime-sources.tar
+          if-no-files-found: error

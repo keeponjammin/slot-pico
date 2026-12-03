@@ -16,6 +16,9 @@
 #   BIOS/PORTS/licenses/         the licences of all of the above
 #   BIOS/PORTS/VERSION           what went in, after the runtime's generation
 #
+# Next to OUT.zip, OUT-sources.tar holds the source of all of it, which
+# licenses/SOURCES.txt in the runtime points to.
+#
 # Not in System/: slot's updater clears what its release does not ship.
 #
 # usage: build.sh OUT.zip [CACHE]
@@ -253,6 +256,99 @@ printf '%s\n' "PortMaster $PORTMASTER_VERSION, MIT licensed: https://github.com/
 	echo "PortMaster $PORTMASTER_VERSION"
 	echo "$DEBS$python_debs"
 } > "$stage/VERSION"
+
+# The source of what went in, in ports-runtime-sources.tar next to
+# ports-runtime.zip, which the release publishes beside the zip. bash,
+# libgomp, OpenAL, mpg123, libsndfile and others of Ubuntu's are
+# GPL or LGPL: their source goes out with every runtime as Ubuntu's source
+# packages, at the versions that went in. With them, the source archives of
+# SDL2, its extensions and curl, and the scripts that built all of it.
+sources_out="${out%.zip}-sources.tar"
+sources="$work/ports-runtime-sources"
+mkdir -p "$sources/ubuntu" "$sources/upstream" "$sources/build" "$cache/ubuntu-src"
+# apt only finds source packages through deb-src lines, which Ubuntu's
+# images leave commented out: one for every deb line, without its options.
+if [ -z "$(ls /var/lib/apt/lists/*jammy*_Sources* 2>/dev/null)" ]; then
+	grep -hs '^deb ' /etc/apt/sources.list /etc/apt/sources.list.d/*.list |
+		sed 's/^deb \(\[[^]]*\] \)\{0,1\}/deb-src /' | sort -u > "$work/deb-src.list"
+	cp "$work/deb-src.list" /etc/apt/sources.list.d/ports-runtime-src.list
+	apt-get update -qq
+fi
+# Each package's source package, and its version when that differs, as
+# "name (version)" in its Source field; a package without one is its own.
+for deb in "$work"/debs/*.deb; do
+	pkg="$(dpkg-deb -f "$deb" Package)"
+	ver="$(dpkg-deb -f "$deb" Version)"
+	from="$(dpkg-deb -f "$deb" Source)"
+	name="${from%% *}"
+	[ -n "$name" ] || name="$pkg"
+	case "$from" in
+	*"("*")"*)
+		ver="${from#*(}"
+		ver="${ver%)}"
+		;;
+	esac
+	echo "$pkg $(dpkg-deb -f "$deb" Version) from $name $ver" >> "$sources/ubuntu/PACKAGES.txt"
+	echo "$name=$ver" >> "$work/source-packages.all"
+done
+sort -u "$work/source-packages.all" > "$work/source-packages"
+(
+	cd "$cache/ubuntu-src"
+	# shellcheck disable=SC2046
+	apt-get source --download-only -qq $(cat "$work/source-packages")
+)
+# Only this runtime's: the cache may hold other versions. A .dsc lists the
+# files of its source package under Files:, and has no epoch in its name.
+while IFS='=' read -r name ver; do
+	dsc="${name}_${ver#*:}.dsc"
+	if [ ! -f "$cache/ubuntu-src/$dsc" ]; then
+		echo "build.sh: apt-get source brought no $dsc" >&2
+		exit 1
+	fi
+	cp "$cache/ubuntu-src/$dsc" "$sources/ubuntu/"
+	awk '/^Files:/ { f = 1; next } /^[^ ]/ { f = 0 } f && NF == 3 { print $3 }' "$cache/ubuntu-src/$dsc" |
+		while IFS= read -r f; do
+			cp "$cache/ubuntu-src/$f" "$sources/ubuntu/"
+		done
+done < "$work/source-packages"
+cp "$sdl2" "$ttf" "$image" "$mixer" "$curl_src" "$sources/upstream/"
+cp -R "$here" "$root/cores/sdl2" "$sources/build/"
+cat > "$sources/README.txt" <<EOF
+The source of ports-runtime.zip, slot ports runtime $GENERATION.
+
+ubuntu/    Ubuntu 22.04's source packages of every package the runtime
+           took files from (PACKAGES.txt says which is which). Unpack one
+           with dpkg-source -x NAME_VERSION.dsc.
+upstream/  SDL2 $SDL2_VERSION, SDL2_ttf $SDL2_TTF_VERSION, SDL2_image $SDL2_IMAGE_VERSION,
+           SDL2_mixer $SDL2_MIXER_VERSION and curl $CURL_VERSION, as their authors publish them.
+build/     the scripts that built the runtime and SDL2's patches:
+           ports-runtime/build.sh is where to start.
+EOF
+# What the runtime says about it.
+cat > "$stage/licenses/SOURCES.txt" <<EOF
+Some of what is in BIOS/PORTS is free software under the GNU GPL or LGPL:
+bash, libgomp (GCC's), OpenAL Soft, mpg123, libsndfile and others of
+Ubuntu 22.04's, whose licences are the other files here.
+
+Their complete source, as Ubuntu built them, is in
+ports-runtime-sources.tar, published next to ports-runtime.zip on every
+release of slot with PICO-8 that ships this runtime:
+
+  https://github.com/keeponjammin/slot-pico/releases
+
+It also holds the source of SDL2, its extensions and curl, and the scripts
+that built this runtime.
+
+PortMaster, in PortMaster/, is as PortMaster publishes it; its own
+licences are in PortMaster/licenses.
+
+For three years after the release this runtime came with, anyone can also
+have that source from us on request, by opening an issue at
+https://github.com/keeponjammin/slot-pico/issues.
+EOF
+rm -f "$sources_out"
+tar -cf "$sources_out" -C "$work" ports-runtime-sources
+echo "built $sources_out ($(du -h "$sources_out" | cut -f1))"
 
 rm -f "$out"
 out_abs="$(cd "$(dirname "$out")" && pwd)/$(basename "$out")"

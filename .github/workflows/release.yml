@@ -167,6 +167,10 @@ jobs:
         with:
           name: ports-runtime.zip
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: ports-runtime-sources.tar
+
       - name: Write the notes and versions.json
         run: |
           set -eu
@@ -187,4 +191,6 @@ jobs:
           set -eu
           gh release create "$TAG" "$ZIP" ports-runtime.zip versions.json --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --draft
+          # The source of ports-runtime.zip, which its licenses/SOURCES.txt points to.
+          gh release upload "$TAG" ports-runtime-sources.tar --repo "$GITHUB_REPOSITORY"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
