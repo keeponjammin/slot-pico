@@ -229,6 +229,44 @@ fn a_port_cannot_run_without_the_runtime() {
     assert!(!ports::installed(root), "bash alone is not the runtime");
     std::fs::create_dir_all(ports::runtime_dir(root).join("PortMaster")).unwrap();
     std::fs::write(ports::runtime_dir(root).join("PortMaster/control.txt"), b"").unwrap();
+    std::fs::write(ports::runtime_dir(root).join("VERSION"), b"").unwrap();
+    assert!(
+        !ports::installed(root),
+        "files the card lost power over, at no length, are no runtime"
+    );
+    std::fs::write(ports::runtime_dir(root).join(ports::WHOLE), b"whole\n").unwrap();
+    assert!(
+        ports::installed(root),
+        "marked whole once it was on the card"
+    );
+}
+
+#[test]
+fn a_runtime_from_before_the_mark_still_plays_but_one_cut_off_does_not() {
+    let d = TempDir::new().unwrap();
+    let root = d.path();
+    let dir = ports::runtime_dir(root);
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::fs::create_dir_all(dir.join("PortMaster")).unwrap();
+    std::fs::write(ports::bash(root), b"bash").unwrap();
+    std::fs::write(dir.join("PortMaster/control.txt"), b"control").unwrap();
+    assert!(!ports::installed(root), "no VERSION: cut off as it went in");
+    std::fs::write(dir.join("VERSION"), b"slot ports runtime 4\n").unwrap();
+    assert!(
+        ports::installed(root),
+        "a runtime unpacked before slot marked them, whole, plays on"
+    );
+    std::fs::write(ports::bash(root), b"").unwrap();
+    assert!(
+        !ports::installed(root),
+        "an empty bash is a card that lost power"
+    );
+
+    ports::unpack_runtime(root, &current_runtime_zip()).unwrap();
+    assert!(
+        dir.join(ports::WHOLE).is_file(),
+        "a new runtime is marked whole"
+    );
     assert!(ports::installed(root));
 }
 
@@ -538,21 +576,36 @@ fn ports_installed_in_portmaster_are_on_the_shelf_once_it_quits() {
         "the new port is on the shelf: {:?}",
         a.shelf_stems()
     );
-    let labelled = |stem: &str| {
+    assert_eq!(
+        labelled_soon(&mut a, "Alex vs Bus"),
+        Some(true),
+        "it wears its art once it is cut"
+    );
+    assert_eq!(
+        a.carts()
+            .find(|c| c.stem == "Abombniball")
+            .map(|c| c.label.is_some()),
+        Some(false),
+        "no art: written by hand"
+    );
+}
+
+/// Whether the port `stem` on the shelf wears a label once the labels
+/// being written, on a thread of their own, are.
+fn labelled_soon(a: &mut App, stem: &str) -> Option<bool> {
+    let labelled = |a: &App| {
         a.carts()
             .find(|c| c.stem == stem)
             .map(|c| c.label.is_some())
     };
-    assert_eq!(
-        labelled("Alex vs Bus"),
-        Some(true),
-        "it wears its art at once"
-    );
-    assert_eq!(
-        labelled("Abombniball"),
-        Some(false),
-        "no art: written by hand"
-    );
+    for _ in 0..500 {
+        if labelled(a) == Some(true) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        a.update(1.0 / 60.0);
+    }
+    labelled(a)
 }
 
 /// Two games besides the PortMaster cart, which it needs to be on a shelf.
@@ -813,6 +866,16 @@ fn a_port_wears_its_cover_or_else_its_screenshot_on_its_label() {
     .unwrap();
 
     ports::stock_shelf(root);
+    let mut written: Vec<String> = ports::write_labels(root)
+        .into_iter()
+        .map(|(stem, label)| {
+            assert_eq!(label, labels.join(format!("{stem}.png")));
+            stem
+        })
+        .collect();
+    written.sort();
+    assert_eq!(written, ["Abbaye", "Alex vs Bus", "Old", "Sprout"]);
+    assert!(ports::write_labels(root).is_empty(), "each is written once");
     let size = (ports::LABEL_W, ports::LABEL_H);
     let sprout = std::fs::read(labels.join("Sprout.png")).expect("a label from the cover");
     assert_eq!(
@@ -883,13 +946,17 @@ fn a_ports_art_is_cropped_to_its_floppys_label() {
     install_port(root, "Abbaye.sh", "abbaye", Some(&png));
     std::fs::write(root.join("Games/GBA/Emerald.gba"), [0u8; 512]).unwrap();
     common::clocked(root);
-    let a = App::boot(root);
+    let mut a = App::boot(root);
+    assert_eq!(
+        labelled_soon(&mut a, "Abbaye"),
+        Some(true),
+        "it wears its screenshot"
+    );
     let cart = a
         .carts()
         .find(|c| c.stem == "Abbaye")
         .expect("the port is on the shelf")
         .clone();
-    assert!(cart.label.is_some(), "it wears its screenshot");
     let art = slot::label_cache::label_art(root, &cart).expect("art on its label");
     let (lw, lh) = (slot_ui::FLOPPY_LABEL_W, slot_ui::FLOPPY_LABEL_H);
     assert_eq!(slot_ui::label_size(&cart), (lw, lh));
@@ -928,6 +995,8 @@ fn a_ports_message_comes_through_mod_slot_and_goes_again() {
         ports::read_message(&message).as_deref(),
         Some("Game files not found. See README.md for installation instructions.")
     );
+    // Written beside it and moved over it, so never seen half written.
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2, "nothing left beside it");
     run("pm_platform_helper ./game");
     assert_eq!(ports::read_message(&message), None, "the game starting closes it");
     run("pm_message 'Patching' && pm_message_close");
@@ -963,4 +1032,566 @@ fn a_ports_message_goes_on_a_dark_band_over_the_loading_dots() {
     assert!(px(&rows, 60, 445) < 60, "the band is dark");
     let band = &rows[stride * 413..stride * 472];
     assert!(band.chunks_exact(4).any(|p| p[0] > 200), "there is writing");
+}
+
+/// A stand-in for a game: bash under another name, as the game's own
+/// binary would be, running `body`.
+#[cfg(unix)]
+fn game_in(dir: &Path) -> std::path::PathBuf {
+    let game = dir.join("game");
+    let bash = ["/bin/bash", "/usr/bin/bash"]
+        .into_iter()
+        .find(|b| Path::new(b).is_file())
+        .expect("bash");
+    std::fs::copy(bash, &game).unwrap();
+    game
+}
+
+/// Runs `script` with bash in a process group of its own, as slot runs a
+/// port, with `$D` the folder and `$GAME` the stand-in.
+#[cfg(unix)]
+fn port_group(dir: &Path, script: &str) -> (std::process::Child, i32) {
+    use std::os::unix::process::CommandExt as _;
+    let child = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .env("D", dir)
+        .env("GAME", game_in(dir))
+        .env("SLOT_PORT_MESSAGE", dir.join("message"))
+        .stdin(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pgid = child.id() as i32;
+    (child, pgid)
+}
+
+#[cfg(unix)]
+fn wait_for(path: &Path, text: &str) {
+    let began = std::time::Instant::now();
+    while !std::fs::read_to_string(path).is_ok_and(|t| t.contains(text)) {
+        assert!(began.elapsed().as_secs() < 10, "{text} never came");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// What `watch` and `play` do with a port asked to quit: tick it until its
+/// script has ended, then wait for the rest of its group.
+#[cfg(unix)]
+fn quit(child: &mut std::process::Child, pgid: i32, mut q: ports::Quitting) -> ports::Quitting {
+    let mut kills = 0;
+    while child.try_wait().unwrap().is_none() {
+        kills += usize::from(q.tick());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    ports::drain(pgid, Some(&mut q));
+    kills += usize::from(q.tick());
+    assert!(kills <= 1, "killed {kills} times");
+    assert!(!ports::running(pgid), "the whole group is gone");
+    q
+}
+
+#[cfg(unix)]
+#[test]
+fn a_port_asked_to_quit_saves_and_its_script_tidies_up_after_it() {
+    let d = TempDir::new().unwrap();
+    let out = d.path().join("out");
+    // As a port: logging through tee, the game in the foreground with
+    // gptokeyb beside it, and tidying up once the game is gone.
+    let script = r#"
+        exec > >(tee "$D/log") 2>&1
+        "$GAME" -c 'while :; do sleep 0.05; done' &
+        "$GAME" -c 'trap "sleep 0.5; echo saved >> \"$D/out\"; exit 0" TERM
+                    echo ready >> "$D/out"
+                    while :; do sleep 0.05; done'
+        echo "unmounting"
+        echo tidied >> "$D/out"
+    "#;
+    let (mut child, pgid) = port_group(d.path(), script);
+    wait_for(&out, "ready");
+    let began = std::time::Instant::now();
+    let q = quit(&mut child, pgid, ports::Quitting::asked(pgid));
+    assert!(!q.killed(), "it quit in its grace");
+    assert!(began.elapsed() >= std::time::Duration::from_millis(500), "it had time to save");
+    assert!(began.elapsed() < ports::QUIT_GRACE);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "ready\nsaved\ntidied\n");
+    assert!(child.wait().unwrap().success(), "the script ended by itself");
+    wait_for(&d.path().join("log"), "unmounting");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_port_that_will_not_quit_is_killed_once_after_its_grace() {
+    let d = TempDir::new().unwrap();
+    let out = d.path().join("out");
+    let script = r#"
+        "$GAME" -c 'trap "" TERM; echo ready >> "$D/out"; while :; do sleep 0.05; done'
+        echo tidied >> "$D/out"
+    "#;
+    let (mut child, pgid) = port_group(d.path(), script);
+    wait_for(&out, "ready");
+    let grace = std::time::Duration::from_millis(300);
+    let began = std::time::Instant::now();
+    let q = quit(&mut child, pgid, ports::Quitting::begin(pgid, grace));
+    assert!(q.killed());
+    assert!(began.elapsed() >= grace);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "ready\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_port_left_running_goes_with_it() {
+    let d = TempDir::new().unwrap();
+    // gptokeyb, which the script forgot to stop.
+    let script = r#"
+        "$GAME" -c 'echo ready >> "$D/out"; while :; do sleep 0.05; done' &
+        while [ ! -s "$D/out" ]; do sleep 0.01; done
+    "#;
+    let (mut child, pgid) = port_group(d.path(), script);
+    assert!(child.wait().unwrap().success());
+    assert!(ports::running(pgid), "gptokeyb runs on");
+    ports::drain(pgid, None);
+    assert!(!ports::running(pgid));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_port_left_running_by_a_slot_that_died_is_stopped_as_slot_starts() {
+    let d = TempDir::new().unwrap();
+    let note = d.path().join("group");
+    let (mut port, pgid) = port_group(d.path(), r#"echo ready > "$D/out"; sleep 30"#);
+    wait_for(&d.path().join("out"), "ready");
+    ports::record_group(&note, pgid);
+    assert!(ports::reap_orphan(&note));
+    assert!(!note.exists(), "the note goes with it");
+    assert!(!ports::running(pgid));
+    port.wait().unwrap();
+
+    // Nothing to stop: the group is gone, or the note says nothing.
+    ports::record_group(&note, pgid);
+    assert!(!ports::reap_orphan(&note));
+    assert!(!note.exists());
+    std::fs::write(&note, "not a group").unwrap();
+    assert!(!ports::reap_orphan(&note));
+    assert!(!ports::reap_orphan(&note), "no note");
+
+    // A group that is no port, with the number a port had: left alone.
+    use std::os::unix::process::CommandExt as _;
+    let mut other = std::process::Command::new("sleep")
+        .arg("30")
+        .env_remove("SLOT_PORT_MESSAGE")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let other_group = other.id() as i32;
+    ports::record_group(&note, other_group);
+    assert!(!ports::reap_orphan(&note));
+    assert!(ports::running(other_group), "not a port's");
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+#[test]
+fn a_ports_last_words_are_read_from_the_end_of_its_log_whatever_it_printed() {
+    let d = TempDir::new().unwrap();
+    let log = d.path().join("ports.log");
+    let mut bytes = b"Starting\n\xff\xfe\x00 binary noise\n".to_vec();
+    bytes.extend(b"./game: error while loading shared libraries: lib\xe9.so\n");
+    std::fs::write(&log, &bytes).unwrap();
+    let tail = ports::log_tail(&log).unwrap();
+    assert_eq!(
+        ports::last_words(&tail).as_deref(),
+        Some("./game: error while loading shared libraries: lib\u{fffd}.so")
+    );
+
+    // Of a long log, only the end is read.
+    let mut long = std::fs::File::create(&log).unwrap();
+    for _ in 0..20_000 {
+        long.write_all(b"frame took 16 ms\n").unwrap();
+    }
+    long.write_all(b"Segmentation fault\n").unwrap();
+    drop(long);
+    let tail = ports::log_tail(&log).unwrap();
+    assert!(tail.len() as u64 <= ports::LOG_TAIL);
+    assert_eq!(ports::last_words(&tail).as_deref(), Some("Segmentation fault"));
+    assert_eq!(ports::log_tail(&d.path().join("none")), None);
+}
+
+#[test]
+fn a_ports_log_is_cut_back_to_its_end_once_it_grows_too_big() {
+    let d = TempDir::new().unwrap();
+    let log = d.path().join("ports.log");
+    // The port's end of it, which appends.
+    let mut port = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .unwrap();
+    let cap = 3 * ports::LOG_TAIL;
+    for _ in 0..(cap / 16) {
+        port.write_all(b"frame took 16ms").unwrap();
+        port.write_all(b"\n").unwrap();
+    }
+    assert!(!ports::cap_log(&log, cap), "not over it yet");
+    port.write_all(b"still going\n").unwrap();
+    assert!(ports::cap_log(&log, cap));
+    assert_eq!(std::fs::metadata(&log).unwrap().len(), ports::LOG_TAIL);
+    let tail = ports::log_tail(&log).unwrap();
+    assert_eq!(ports::last_words(&tail).as_deref(), Some("still going"));
+    // What the port writes next comes after what was kept.
+    port.write_all(b"Segmentation fault\n").unwrap();
+    let all = std::fs::read_to_string(&log).unwrap();
+    assert!(all.ends_with("still going\nSegmentation fault\n"));
+    assert_eq!(all.len() as u64, ports::LOG_TAIL + 19);
+    assert!(!ports::cap_log(&log, cap));
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes).into()
+}
+
+#[test]
+fn each_runtime_zip_is_checked_against_its_own_releases_checksum() {
+    let [own, newest] = ports::runtime_urls("1.16.0.9");
+    assert_eq!(ports::checksum_url(&own), format!("{own}.sha256"));
+    assert_eq!(
+        ports::checksum_url(&newest),
+        "https://github.com/keeponjammin/slot-pico/releases/latest/download/ports-runtime.zip.sha256"
+    );
+    let sum = sha256(&current_runtime_zip());
+    let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        ports::parse_checksum(&format!("{hex}  ports-runtime.zip\n")),
+        Some(sum),
+        "as sha256sum writes it"
+    );
+    assert_eq!(ports::parse_checksum(&hex.to_uppercase()), Some(sum));
+    assert_eq!(ports::parse_checksum("Not Found"), None);
+    assert_eq!(ports::parse_checksum(&hex[..62]), None);
+    assert_eq!(ports::parse_checksum(&format!("+{}", &hex[1..])), None);
+}
+
+#[test]
+fn a_download_that_is_not_the_releases_zip_is_thrown_away() {
+    let d = TempDir::new().unwrap();
+    let file = d.path().join("ports-runtime.zip");
+    let zip = current_runtime_zip();
+    std::fs::write(&file, &zip).unwrap();
+    let mut other = sha256(&zip);
+    other[0] ^= 1;
+    assert!(ports::check_download(&file, &other).is_err());
+    assert!(!file.exists(), "it is got again whole");
+    assert!(!ports::installed(d.path()));
+
+    std::fs::write(&file, &zip).unwrap();
+    assert_eq!(ports::check_download(&file, &sha256(&zip)), Ok(()));
+    let read = std::io::BufReader::new(std::fs::File::open(&file).unwrap());
+    assert!(ports::unpack_runtime_from(d.path(), read, &mut |_, _| {}).is_ok());
+    assert!(ports::installed(d.path()));
+}
+
+#[test]
+fn a_runtime_that_cannot_take_the_old_ones_place_leaves_it_as_it_was() {
+    let d = TempDir::new().unwrap();
+    ports::unpack_runtime(d.path(), &current_runtime_zip()).unwrap();
+    let pm = ports::portmaster_dir(d.path());
+    std::fs::create_dir_all(pm.join("config")).unwrap();
+    std::fs::write(pm.join("config/config.json"), b"mine").unwrap();
+    std::fs::write(pm.join("libs/love_11.5.squashfs"), b"runtime").unwrap();
+    // Where the old runtime would step aside, something that is no folder.
+    let dir = ports::runtime_dir(d.path());
+    std::fs::write(dir.with_extension("old"), b"in the way").unwrap();
+
+    assert!(ports::unpack_runtime(d.path(), &current_runtime_zip()).is_err());
+    assert_eq!(
+        std::fs::read(pm.join("config/config.json")).unwrap(),
+        b"mine"
+    );
+    assert_eq!(
+        std::fs::read(pm.join("libs/love_11.5.squashfs")).unwrap(),
+        b"runtime"
+    );
+    assert!(ports::installed(d.path()), "the old runtime still plays");
+    assert!(!dir.with_extension("part").exists());
+}
+
+#[test]
+fn a_runtime_cut_off_as_it_was_replaced_is_put_right_as_slot_starts() {
+    let d = TempDir::new().unwrap();
+    ports::unpack_runtime(d.path(), &current_runtime_zip()).unwrap();
+    let dir = ports::runtime_dir(d.path());
+    let (old, part) = (dir.with_extension("old"), dir.with_extension("part"));
+    let pm = ports::portmaster_dir(d.path());
+    std::fs::write(pm.join("mine"), b"mine").unwrap();
+
+    // Cut off once the old one stepped aside, the new one half in: the old
+    // one comes back.
+    std::fs::rename(&dir, &old).unwrap();
+    std::fs::create_dir_all(part.join("bin")).unwrap();
+    std::fs::write(part.join("bin/bash"), b"half").unwrap();
+    assert!(!ports::installed(d.path()));
+    ports::stock_shelf(d.path());
+    assert!(ports::installed(d.path()));
+    assert_eq!(std::fs::read(pm.join("mine")).unwrap(), b"mine");
+    assert!(!old.exists());
+    assert!(!part.exists());
+
+    // Cut off as what PortMaster got moved over to the new one: it goes on
+    // moving, and the new one's own files win.
+    std::fs::create_dir_all(old.join("PortMaster/config")).unwrap();
+    std::fs::write(old.join("PortMaster/config/config.json"), b"mine").unwrap();
+    std::fs::write(old.join("PortMaster/pugwash"), b"old pugwash").unwrap();
+    ports::stock_shelf(d.path());
+    assert_eq!(
+        std::fs::read(pm.join("config/config.json")).unwrap(),
+        b"mine"
+    );
+    assert_eq!(std::fs::read(pm.join("pugwash")).unwrap(), b"new pugwash");
+    assert!(!old.exists());
+}
+
+/// `zip` with every file's size in its central directory made `size`: a
+/// zip that says it unpacks to more than it holds.
+fn claiming(mut zip: Vec<u8>, size: u32) -> Vec<u8> {
+    let mut i = 0;
+    while i + 46 <= zip.len() {
+        if zip[i..i + 4] == [0x50, 0x4b, 0x01, 0x02] {
+            zip[i + 24..i + 28].copy_from_slice(&size.to_le_bytes());
+            i += 46;
+        } else {
+            i += 1;
+        }
+    }
+    zip
+}
+
+#[test]
+fn a_zip_whose_files_would_be_one_on_the_card_or_too_big_is_refused() {
+    let d = TempDir::new().unwrap();
+    let runtime = [
+        ("BIOS/PORTS/bin/bash", b"bash" as &[u8]),
+        ("BIOS/PORTS/PortMaster/control.txt", b"control"),
+    ];
+    let with = |more: &[(&'static str, &'static [u8])]| {
+        let mut entries = runtime.to_vec();
+        entries.extend_from_slice(more);
+        zip_of(&entries)
+    };
+    let refused = |zip: &[u8]| {
+        let unpacked = ports::unpack_runtime(d.path(), zip);
+        assert!(!ports::installed(d.path()));
+        assert!(!ports::runtime_dir(d.path()).with_extension("part").exists());
+        unpacked.expect_err("unpacked")
+    };
+    let files = refused(&with(&[
+        ("BIOS/PORTS/lib/libfoo.so", b"one"),
+        ("BIOS/PORTS/lib/LIBFOO.so", b"two"),
+    ]));
+    assert!(files.contains("one file"), "{files}");
+    let folders = refused(&with(&[
+        ("BIOS/PORTS/lib/a.so", b"one"),
+        ("BIOS/PORTS/Lib/b.so", b"two"),
+    ]));
+    assert!(folders.contains("one file"), "{folders}");
+    let big = refused(&claiming(
+        with(&[("BIOS/PORTS/lib/big.so", b"small")]),
+        ports::ENTRY_MAX as u32 + 1,
+    ));
+    assert!(big.contains("too big"), "{big}");
+
+    assert!(ports::unpack_runtime(d.path(), &with(&[])).is_ok());
+}
+
+/// A body that breaks off once it has sent what it holds.
+struct CutOff(std::io::Cursor<Vec<u8>>);
+
+impl std::io::Read for CutOff {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.0.read(buf)? {
+            0 => Err(std::io::ErrorKind::ConnectionReset.into()),
+            n => Ok(n),
+        }
+    }
+}
+
+#[test]
+fn a_download_cut_off_goes_on_from_where_it_was() {
+    let d = TempDir::new().unwrap();
+    let path = d.path().join("runtime.zip");
+    let file: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    // What an earlier try got before it was cut off.
+    std::fs::write(&path, &file[..30_000]).unwrap();
+    let mut asked = Vec::new();
+    let mut open = |from: u64| -> Result<ports::Answer, String> {
+        asked.push(from);
+        let from = from as usize;
+        if from >= file.len() {
+            return Ok(ports::Answer::Past);
+        }
+        let to = (from + 25_000).min(file.len());
+        let body: Box<dyn std::io::Read> = match asked.len() {
+            // The second piece breaks off a way in.
+            2 => Box::new(CutOff(std::io::Cursor::new(
+                file[from..from + 10_000].to_vec(),
+            ))),
+            _ => Box::new(std::io::Cursor::new(file[from..to].to_vec())),
+        };
+        Ok(ports::Answer::From {
+            size: Some(file.len() as u64),
+            body,
+        })
+    };
+    let mut seen = 0;
+    let got = ports::download(
+        &path,
+        &mut open,
+        &mut |got, size| {
+            assert_eq!(size, Some(100_000));
+            seen = got;
+        },
+        ports::STALL,
+        ports::DOWNLOAD_CAP,
+    );
+    assert_eq!(got, Ok(100_000));
+    assert_eq!(seen, 100_000);
+    assert_eq!(asked, [30_000, 55_000, 65_000, 90_000]);
+    assert_eq!(std::fs::read(&path).unwrap(), file);
+
+    // All of it already in: the server has nothing past it.
+    let mut open = |from: u64| -> Result<ports::Answer, String> {
+        assert_eq!(from, 100_000);
+        Ok(ports::Answer::Past)
+    };
+    let got = ports::download(
+        &path,
+        &mut open,
+        &mut |_, _| {},
+        ports::STALL,
+        ports::DOWNLOAD_CAP,
+    );
+    assert_eq!(got, Ok(100_000));
+    assert_eq!(std::fs::read(&path).unwrap(), file);
+}
+
+#[test]
+fn a_server_that_takes_no_ranges_sends_it_all_again() {
+    let d = TempDir::new().unwrap();
+    let path = d.path().join("runtime.zip");
+    std::fs::write(&path, b"from an earlier try, and longer").unwrap();
+    let file = b"the whole of it".to_vec();
+    let mut open = |_| -> Result<ports::Answer, String> {
+        Ok(ports::Answer::Whole {
+            size: None,
+            body: Box::new(std::io::Cursor::new(file.clone())),
+        })
+    };
+    let got = ports::download(
+        &path,
+        &mut open,
+        &mut |_, _| {},
+        ports::STALL,
+        ports::DOWNLOAD_CAP,
+    );
+    assert_eq!(got, Ok(file.len() as u64));
+    assert_eq!(std::fs::read(&path).unwrap(), file);
+}
+
+#[test]
+fn a_download_that_brings_nothing_for_too_long_is_given_up() {
+    let d = TempDir::new().unwrap();
+    let path = d.path().join("runtime.zip");
+    let mut tries = 0;
+    let mut open = |_| -> Result<ports::Answer, String> {
+        tries += 1;
+        Err("timed out".into())
+    };
+    let began = std::time::Instant::now();
+    let got = ports::download(
+        &path,
+        &mut open,
+        &mut |_, _| {},
+        std::time::Duration::from_millis(300),
+        ports::DOWNLOAD_CAP,
+    );
+    assert_eq!(got, Err("timed out".into()));
+    assert!(tries >= 1);
+    assert!(began.elapsed() < std::time::Duration::from_secs(5));
+}
+
+/// Moves along the shelf to the cart `stem`.
+fn select(a: &mut App, stem: &str) {
+    for btn in [Btn::Right, Btn::Left] {
+        for _ in 0..4 {
+            if a.selected_stem() == Some(stem) {
+                return;
+            }
+            common::through(a, btn);
+            for _ in 0..30 {
+                a.update(1.0 / 60.0);
+            }
+        }
+    }
+    assert_eq!(a.selected_stem(), Some(stem));
+}
+
+#[test]
+fn no_port_starts_while_the_runtime_is_being_replaced() {
+    // A server that takes the request and never answers: the runtime stays
+    // on its way.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std::env::set_var(
+        ports::RELEASES_VAR,
+        format!("http://{}", server.local_addr().unwrap()),
+    );
+    let d = TempDir::new().unwrap();
+    slot::root::ensure(d.path());
+    // An older runtime: ports play with it, PortMaster gets a new one.
+    ports::unpack_runtime(d.path(), &runtime_zip()).unwrap();
+    std::fs::write(
+        ports::ports_dir(d.path()).join("Abbaye.sh"),
+        b"#!/bin/bash\n",
+    )
+    .unwrap();
+    two_games(d.path());
+    common::clocked(d.path());
+    std::fs::create_dir_all(d.path().join("run")).unwrap();
+    std::env::set_var(slot::loading_mark::RUN_VAR, d.path().join("run"));
+    let mut a = App::boot(d.path());
+    common::connect(&mut a);
+    to_ports_shelf(&mut a);
+    let settle = |a: &mut App| {
+        for _ in 0..30 {
+            a.update(1.0 / 60.0);
+        }
+    };
+
+    select(&mut a, ports::PORTMASTER);
+    common::through(&mut a, Btn::A);
+    settle(&mut a);
+    assert_eq!(a.toast(), Some(Toast::PortsFetching));
+    assert!(a.core_picker().is_some(), "its floppy opens on the drive");
+    common::through(&mut a, Btn::B);
+    settle(&mut a);
+    assert_eq!(
+        a.core_picker(),
+        None,
+        "B closes it, the runtime keeps coming"
+    );
+
+    select(&mut a, "Abbaye");
+    common::through(&mut a, Btn::A);
+    settle(&mut a);
+    assert!(
+        matches!(a.phase(), Phase::Shelf),
+        "a port waits for the runtime coming in: {:?}",
+        a.phase()
+    );
+    assert!(a.handing_off().is_none());
+    assert_eq!(a.toast(), Some(Toast::PortsFetching));
+    assert!(
+        a.core_picker().is_some(),
+        "its floppy opens on the drive, to go in once the runtime is"
+    );
+    drop(server);
 }

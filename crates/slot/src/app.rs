@@ -714,6 +714,8 @@ pub struct App {
     outside: Option<crate::outside::Outside>,
     /// Getting the runtime ports need, the first time one is played.
     ports_fetch: Option<crate::ports::Fetch>,
+    /// Labels for ports that have none, written as slot boots and once PortMaster quits.
+    port_labels: Option<crate::ports::Labelling>,
     /// What the screen shows while a program slot hands the device to
     /// starts: made on a thread of its own while the cart goes in, numbered so
     /// the frontend uploads each once, and the texture it is in.
@@ -1303,6 +1305,7 @@ impl App {
             relaunching: false,
             outside: None,
             ports_fetch: None,
+            port_labels: None,
             boot: None,
             boot_job: None,
             boot_face: None,
@@ -1473,6 +1476,7 @@ impl App {
         crate::boot_time::mark("scan");
         let mut app = App::new(carts);
         app.root = Some(root.to_path_buf());
+        app.port_labels = Some(crate::ports::Labelling::start(root));
         app.loading = loading;
         app.state = read_slot_state(root);
         let turbo_off = slot_store::legacy_turbo_off(root);
@@ -5435,7 +5439,7 @@ impl App {
             crate::pico8::write_labels(&root);
         }
         if crate::ports::is_portmaster(&cart.rom) {
-            crate::ports::write_labels(&root);
+            self.port_labels = Some(crate::ports::Labelling::start(&root));
         }
         if crate::pico8::is_splore(&cart.rom) || crate::ports::is_portmaster(&cart.rom) {
             if let Ok(carts) = scan(&root) {
@@ -7723,6 +7727,7 @@ impl App {
         self.keep_ble_warm();
         self.poll_invites();
         self.poll_ports_fetch();
+        self.poll_port_labels();
         self.poll_boot_screen();
         self.sync_prejoin();
         self.settle_switch();
@@ -11241,7 +11246,8 @@ impl App {
         if platform == Platform::Ports && crate::ports::is_portmaster(&rom) && self.kid_locked() {
             return self.refuse();
         }
-        if platform == Platform::Ports && self.root.as_ref().is_some_and(|r| !crate::ports::ready_for(r, &rom)) {
+        // No port starts while the runtime is being replaced under it.
+        if platform == Platform::Ports && (self.ports_fetch.is_some() || self.root.as_ref().is_some_and(|r| !crate::ports::ready_for(r, &rom))) {
             return self.get_ports_runtime();
         }
         if outside && !self.can_hand_off(at) {
@@ -11417,6 +11423,25 @@ impl App {
                 self.ports_fetch_for = None;
                 self.hud.toast(Toast::PortsFetchFailed, now);
             }
+        }
+    }
+
+    /// Puts the labels written for ports on their floppies once they are.
+    fn poll_port_labels(&mut self) {
+        let Some(written) = self.port_labels.as_mut().and_then(|l| l.finished()) else {
+            return;
+        };
+        self.port_labels = None;
+        for (stem, label) in written {
+            for (_, shelf) in self.shelves.iter_mut() {
+                for i in 0..shelf.carts.len() {
+                    if shelf.carts[i].platform == Platform::Ports && shelf.carts[i].stem == stem {
+                        shelf.carts[i].label = Some(label.clone());
+                        self.orphaned.extend(shelf.take_face(i));
+                    }
+                }
+            }
+            self.core_stale = true;
         }
     }
 
@@ -11861,6 +11886,12 @@ impl App {
             _ => return,
         };
         let now = self.now();
+        // Closed by hand, the floppy getting the runtime no longer waits for it.
+        if matches!(press, Press::Keep | Press::Back)
+            && self.core_picker.is_some_and(|p| self.shows_ports_fetch(&p))
+        {
+            self.ports_fetch_for = None;
+        }
         let Some(picker) = &mut self.core_picker else {
             return;
         };

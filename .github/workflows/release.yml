@@ -193,6 +193,7 @@ jobs:
       - name: Create the release
         run: |
           set -eu
-          gh release create "$TAG" "$ZIP" ports-runtime.zip versions.json --repo "$GITHUB_REPOSITORY" \
+          sha256sum -c ports-runtime.zip.sha256
+          gh release create "$TAG" "$ZIP" ports-runtime.zip ports-runtime.zip.sha256 versions.json --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --draft
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
