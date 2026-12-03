@@ -9,3 +9,7 @@ cores/**/*.patch -text
 
 # The ports runtime's scripts are sourced by bash on the device, whatever their name.
 cores/ports-runtime/*.txt text eol=lf
+
+# Slot's releases and this fork's both add to the top of the changelog. The union driver keeps
+# both sides' lines instead of a conflict; see UPSTREAM.md for what to check after a merge.
+CHANGELOG.md merge=union
