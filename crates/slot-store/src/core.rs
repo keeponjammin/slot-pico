@@ -159,7 +159,9 @@ pub fn write_selected_core(
     crate::atomic::atomic_write(&path, out.as_bytes())
 }
 
-/// Forgets the core picked for a cart, as for one taken off the shelf.
+/// Forgets the core picked for a cart, as for one taken off the shelf. A key without the
+/// platform is left alone: it is from before keys had one, so it is another system's cart
+/// of the same name.
 pub fn clear_selected_core(root: &Path, platform: Platform, stem: &str) -> std::io::Result<()> {
     let path = root.join(SELECTED_CORE_FILE);
     let existing = match std::fs::read_to_string(&path) {
@@ -167,8 +169,7 @@ pub fn clear_selected_core(root: &Path, platform: Platform, stem: &str) -> std::
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    let bare = crate::ini::set(&existing, stem, None)?;
-    let out = crate::ini::set(&bare, &core_key(platform, stem), None)?;
+    let out = crate::ini::set(&existing, &core_key(platform, stem), None)?;
     if out == existing {
         return Ok(());
     }

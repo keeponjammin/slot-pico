@@ -76,6 +76,7 @@ fn hand_to_port(
 
 pub fn run() {
     slot::boot_time::mark("start");
+    slot::ports::reap_orphan(&slot::ports::group_path());
     let _ = std::thread::Builder::new()
         .name("slot-fonts".into())
         .spawn(slot_ui::warm_fonts);
@@ -220,6 +221,7 @@ pub fn run() {
             None => {}
         }
         if frontend.relaunching() {
+            slot::pico8::finish_quitting();
             frontend.relaunch();
             return;
         }
@@ -227,11 +229,13 @@ pub fn run() {
             frontend.repair();
         }
         if frontend.powering_off() {
+            slot::pico8::finish_quitting();
             frontend.poweroff();
             return;
         }
         if slot::crash::stopping() {
             eprintln!("slot: told to stop, saving first");
+            slot::pico8::finish_quitting();
             frontend.stop();
             return;
         }

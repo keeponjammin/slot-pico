@@ -34,6 +34,9 @@
  *   where it goes in the window. slot stops PICO-8 for its menu and draws
  *   that copy again under the menu with whichever look is chosen there, so
  *   a change of look shows at once, not only once PICO-8 carries on.
+ * - SDL_DestroyTexture and SDL_DestroyRenderer: what the shim knows of
+ *   PICO-8's screen texture, and what it made in SDL's GL context, is
+ *   forgotten once SDL lets go of them.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -98,6 +101,7 @@ struct hud {
 #define SCREEN_SIDE 128
 #define SCREEN_AT (HUD_HEADER + HUD_MAX_W * HUD_MAX_H * 4)
 #define SCREEN_BYTES (SCREEN_SIDE * SCREEN_SIDE * 4)
+#define STRIP_MAX ((size_t)HUD_MAX_W * HUD_MAX_H * 4)
 
 #define SHADER_OFF 0u
 #define SHADER_CRT 1u
@@ -108,8 +112,12 @@ struct hud {
 #define GAIN_ONE 65535u
 
 static struct hud *hud;
+/* How much of the file is mapped. A slot older than this shim shares a
+ * shorter file, and reading past its end would stop PICO-8 with SIGBUS, so
+ * every read beyond the header is held to this. */
+static size_t hud_len;
 /* Whether the file is mapped to be written, and long enough to take
- * PICO-8's screen: a slot older than this shim has it shorter. */
+ * PICO-8's screen. */
 static int hud_takes_screen;
 
 /* A gain as an 8-bit factor, the way SDL's colour modulation takes it. */
@@ -139,16 +147,17 @@ static struct hud *shared(void)
 	if (fd < 0)
 		return NULL;
 	off_t len = lseek(fd, 0, SEEK_END);
-	void *p = len > HUD_HEADER ? mmap(NULL, len, prot, MAP_SHARED, fd, 0) : MAP_FAILED;
+	void *p = len > HUD_HEADER ? mmap(NULL, (size_t)len, prot, MAP_SHARED, fd, 0) : MAP_FAILED;
 	close(fd);
 	if (p == MAP_FAILED)
 		return NULL;
 	if (((struct hud *)p)->magic != HUD_MAGIC) {
-		munmap(p, len);
+		munmap(p, (size_t)len);
 		return NULL;
 	}
 	hud = p;
-	hud_takes_screen = (prot & PROT_WRITE) && len >= (off_t)(SCREEN_AT + SCREEN_BYTES);
+	hud_len = (size_t)len;
+	hud_takes_screen = (prot & PROT_WRITE) && hud_len >= (size_t)(SCREEN_AT + SCREEN_BYTES);
 	return hud;
 }
 
@@ -181,6 +190,55 @@ static void *game_ud;
 static uint16_t game_format;
 static uint8_t game_silence;
 
+/* How SDL's audio formats are made up: bits per sample, then flags. */
+#define AUDIO_BITS(f) ((f) & 0xff)
+#define AUDIO_FLOAT(f) (((f) & 0x0100) != 0)
+#define AUDIO_BIG_ENDIAN(f) (((f) & 0x1000) != 0)
+#define AUDIO_SIGNED(f) (((f) & 0x8000) != 0)
+
+/* Whether the shim can scale samples of `format`: all of SDL's, which are
+ * 8, 16 or 32-bit integers, signed or not, or 32-bit floats, either way
+ * round. */
+static int scalable(uint16_t format)
+{
+	int bits = AUDIO_BITS(format);
+	if (AUDIO_FLOAT(format))
+		return bits == 32;
+	return bits == 8 || bits == 16 || bits == 32;
+}
+
+/* Scales samples of any format `scalable` takes by `g`, a sample at a time
+ * as it is laid out: integers in 16.16 fixed point. */
+static void scale_any(uint8_t *stream, int len, float g)
+{
+	uint16_t f = game_format;
+	if (!scalable(f))
+		return;
+	int bytes = AUDIO_BITS(f) / 8, big = AUDIO_BIG_ENDIAN(f);
+	int shift = 32 - 8 * bytes;
+	uint32_t mid = 1u << (8 * bytes - 1);
+	int64_t q = (int64_t)(g * 65536.0f + 0.5f);
+	for (int i = 0; i + bytes <= len; i += bytes) {
+		uint8_t *p = stream + i;
+		uint32_t u = 0;
+		for (int k = 0; k < bytes; k++)
+			u |= (uint32_t)p[k] << (8 * (big ? bytes - 1 - k : k));
+		if (AUDIO_FLOAT(f)) {
+			float s;
+			memcpy(&s, &u, 4);
+			s *= g;
+			memcpy(&u, &s, 4);
+		} else {
+			/* As a signed sample, its sign carried up from the top bit. */
+			int32_t s = AUDIO_SIGNED(f) ? (int32_t)(u << shift) >> shift : (int32_t)(u - mid);
+			s = (int32_t)((int64_t)s * q / 65536);
+			u = AUDIO_SIGNED(f) ? (uint32_t)s : (uint32_t)s + mid;
+		}
+		for (int k = 0; k < bytes; k++)
+			p[k] = (uint8_t)(u >> (8 * (big ? bytes - 1 - k : k)));
+	}
+}
+
 static void at_slots_volume(void *unused, uint8_t *stream, int len)
 {
 	(void)unused;
@@ -202,6 +260,8 @@ static void at_slots_volume(void *unused, uint8_t *stream, int len)
 		float *s = (float *)stream;
 		for (int i = 0; i < len / 4; i++)
 			s[i] *= g;
+	} else {
+		scale_any(stream, len, g);
 	}
 }
 
@@ -229,7 +289,10 @@ int SDL_OpenAudio(AudioSpec *desired, AudioSpec *obtained)
 		desired->size = mine.size;
 		desired->silence = mine.silence;
 	}
-	fprintf(stderr, "slot: pico8: audio at slot's volume, format 0x%x\n", game_format);
+	if (scalable(game_format))
+		fprintf(stderr, "slot: pico8: audio at slot's volume, format 0x%x\n", game_format);
+	else
+		fprintf(stderr, "slot: pico8: audio format 0x%x, only muted at slot's volume 0\n", game_format);
 	return r;
 }
 
@@ -411,6 +474,7 @@ static struct {
 	uint32_t *seen;            /* the region as read back this frame */
 	uint32_t *out;             /* what goes on screen this frame */
 	uint8_t *strip;            /* slot's strip, copied out of the shared file */
+	uint8_t *spare;            /* where the next strip is copied first */
 	uint32_t strip_seq;
 	int strip_w, strip_h;
 	int have_clean;
@@ -418,6 +482,7 @@ static struct {
 	struct {
 		long frame;
 		uint32_t *pixels;  /* what was written into that frame's buffer */
+		int rows;          /* how many of the region's rows it knows */
 	} history[HISTORY];
 	long frame;
 } ov;
@@ -432,7 +497,8 @@ static GLuint shader(GLenum kind, const char *src)
 	return ok ? s : 0;
 }
 
-static int set_up(int w, int rows)
+/* The overlay's program and texture, in SDL's GL context. */
+static int set_up(void)
 {
 	static const char *vs =
 		"attribute vec2 pos;\n"
@@ -465,16 +531,57 @@ static int set_up(int w, int rows)
 		return 0;
 	ov.sampler = gl.GetUniformLocation(ov.program, "tex");
 	gl.GenTextures(1, &ov.texture);
-	size_t n = (size_t)w * rows;
-	ov.clean = calloc(n, 4);
-	ov.seen = calloc(n, 4);
-	ov.out = calloc(n, 4);
-	for (int i = 0; i < HISTORY; i++) {
-		ov.history[i].pixels = calloc(n, 4);
-		ov.history[i].frame = -1;
+	return 1;
+}
+
+#define REGION_BUFFERS (3 + HISTORY)
+
+static uint32_t **region_buffer(int i)
+{
+	switch (i) {
+	case 0:
+		return &ov.clean;
+	case 1:
+		return &ov.seen;
+	case 2:
+		return &ov.out;
+	default:
+		return &ov.history[i - 3].pixels;
 	}
-	if (!ov.clean || !ov.seen || !ov.out || !ov.history[HISTORY - 1].pixels)
-		return 0;
+}
+
+/* Makes the region the top `rows` rows of a window `w` pixels wide. When
+ * only `rows` grows (a taller strip), what is known of the rows it had is
+ * kept: they are the top of the window, so the end of buffers that run
+ * bottom up, and each frame in `history` still knows only those. A window
+ * of another width starts afresh. Returns 0, with the region as it was,
+ * when there is not the memory for it. */
+static int size_region(int w, int rows)
+{
+	size_t n = (size_t)w * rows;
+	uint32_t *b[REGION_BUFFERS];
+	for (int i = 0; i < REGION_BUFFERS; i++) {
+		b[i] = calloc(n, 4);
+		if (!b[i]) {
+			while (i--)
+				free(b[i]);
+			return 0;
+		}
+	}
+	int keep = w == ov.w && rows >= ov.rows && ov.clean;
+	size_t was = (size_t)ov.w * ov.rows, at = n - was;
+	for (int i = 0; i < REGION_BUFFERS; i++) {
+		uint32_t **p = region_buffer(i);
+		if (keep)
+			memcpy(b[i] + at, *p, was * 4);
+		free(*p);
+		*p = b[i];
+	}
+	if (!keep) {
+		ov.have_clean = 0;
+		for (int i = 0; i < HISTORY; i++)
+			ov.history[i].frame = -1;
+	}
 	ov.w = w;
 	ov.rows = rows;
 	return 1;
@@ -554,7 +661,10 @@ static void restore_gl(const struct saved_gl *s)
 	gl.UseProgram((GLuint)s->program);
 }
 
-/* Copies slot's strip out of the shared file when it has a new one. */
+/* Copies slot's strip out of the shared file when it has a new one. It is
+ * copied into `spare` and only takes the place of `strip` once slot is seen
+ * not to have written meanwhile, so `strip` always holds a whole strip of
+ * `strip_w` by `strip_h`. Both are as big as any strip can be. */
 static void take_strip(void)
 {
 	uint32_t seq = hud->seq;
@@ -562,16 +672,24 @@ static void take_strip(void)
 		return;
 	__sync_synchronize();
 	int w = (int)hud->w, h = (int)hud->h;
-	if (w <= 0 || h <= 0 || w > 1024 || h > 128)
+	if (w <= 0 || h <= 0 || w > HUD_MAX_W || h > HUD_MAX_H)
 		return;
-	uint8_t *copy = realloc(ov.strip, (size_t)w * h * 4);
-	if (!copy)
+	size_t bytes = (size_t)w * h * 4;
+	if (bytes > hud_len - HUD_HEADER)
 		return;
-	ov.strip = copy;
-	memcpy(ov.strip, strip_pixels(), (size_t)w * h * 4);
+	if (!ov.strip)
+		ov.strip = malloc(STRIP_MAX);
+	if (!ov.spare)
+		ov.spare = malloc(STRIP_MAX);
+	if (!ov.strip || !ov.spare)
+		return;
+	memcpy(ov.spare, strip_pixels(), bytes);
 	__sync_synchronize();
 	if (hud->seq != seq)
 		return;
+	uint8_t *was = ov.strip;
+	ov.strip = ov.spare;
+	ov.spare = was;
 	ov.strip_seq = seq;
 	ov.strip_w = w;
 	ov.strip_h = h;
@@ -646,17 +764,26 @@ static void overlay(void *renderer)
 	if (hud->shown)
 		take_strip();
 	int rows = ov.strip_h > 0 ? ov.strip_h * win_w / (ov.strip_w > 0 ? ov.strip_w : win_w) : 0;
+	if (rows > win_h)
+		rows = win_h;
 	if (!ov.ready) {
 		if (!hud->shown || rows <= 0)
 			return;
-		if (!set_up(win_w, rows)) {
+		if (!set_up()) {
 			ov.failed = 1;
 			fprintf(stderr, "slot: pico8: hud: could not set up GL, no HUD\n");
 			return;
 		}
 		ov.ready = 1;
 	}
-	if (win_w != ov.w || rows > ov.rows)
+	/* A strip taller than any before, or a window of another width, needs
+	 * a region to match; without one the HUD would stop for good. */
+	if (rows > 0 && (win_w != ov.w || rows > ov.rows || ov.rows > win_h) && !size_region(win_w, rows)) {
+		ov.failed = 1;
+		fprintf(stderr, "slot: pico8: hud: no memory for a %dx%d region, no HUD\n", win_w, rows);
+		return;
+	}
+	if (ov.rows <= 0)
 		return;
 	int age = buffer_age();
 	struct saved_gl s;
@@ -674,16 +801,22 @@ static void overlay(void *renderer)
 	size_t n = (size_t)ov.w * ov.rows;
 	long then = ov.frame - age;
 	uint32_t *wrote = NULL;
+	int wrote_rows = 0;
 	for (int i = 0; i < HISTORY; i++)
-		if (ov.history[i].frame == then && then >= 0)
+		if (ov.history[i].frame == then && then >= 0) {
 			wrote = ov.history[i].pixels;
+			wrote_rows = ov.history[i].rows;
+		}
 	if (!ov.have_clean || !wrote) {
 		/* Nothing of ours is in this buffer: it is all PICO-8's. */
 		memcpy(ov.clean, ov.seen, n * 4);
 		ov.have_clean = 1;
 	} else {
-		/* What differs from what was written there is what PICO-8 drew. */
-		for (size_t i = 0; i < n; i++)
+		/* What differs from what was written there is what PICO-8 drew.
+		 * Rows the region has grown by since were never ours there. */
+		size_t fresh = (size_t)(ov.rows - wrote_rows) * ov.w;
+		memcpy(ov.clean, ov.seen, fresh * 4);
+		for (size_t i = fresh; i < n; i++)
 			if (RGB(ov.seen[i]) != RGB(wrote[i]))
 				ov.clean[i] = ov.seen[i];
 	}
@@ -696,6 +829,7 @@ static void overlay(void *renderer)
 	}
 	draw_region(win_h);
 	ov.history[ov.frame % HISTORY].frame = ov.frame;
+	ov.history[ov.frame % HISTORY].rows = ov.rows;
 	memcpy(ov.history[ov.frame % HISTORY].pixels, ov.out, n * 4);
 	if (ov.restoring <= 0) {
 		ov.have_clean = 0;
@@ -1021,7 +1155,8 @@ static int crt_set_up(void)
 		if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 			return 0;
 	}
-	crt.probe = calloc(CRT_SIZE * CRT_SIZE, 4);
+	if (!crt.probe)
+		crt.probe = calloc(CRT_SIZE * CRT_SIZE, 4);
 	return crt.probe != NULL;
 }
 
@@ -1166,7 +1301,7 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 	static int (*output_size)(void *, int *, int *);
 	static void *(*target)(void *);
 	static int (*flush)(void *);
-	static int logged;
+	static int logged, said_unbound;
 	if (crt.failed)
 		return 0;
 	if (!query) {
@@ -1233,9 +1368,19 @@ static int crt_copy(void *renderer, void *texture, const Rect *src, const Rect *
 		 * nothing is bound, so it binds its own again when it next draws. */
 		GLint name = 0;
 		float bw = 0.0f, bh = 0.0f;
-		bind(texture, &bw, &bh);
-		gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &name);
-		unbind(texture);
+		if (bind(texture, &bw, &bh) == 0) {
+			gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &name);
+			unbind(texture);
+		}
+		if (name == 0) {
+			/* Not a texture of SDL's GL renderer: SDL draws it. */
+			if (!said_unbound) {
+				said_unbound = 1;
+				fprintf(stderr, "slot: pico8: crt: could not bind PICO-8's screen, drawn plain\n");
+			}
+			restore_gl(&saved);
+			return 0;
+		}
 		crt.screen = texture;
 		crt.screen_gl = (GLuint)name;
 		crt.swap = -1;
@@ -1539,6 +1684,60 @@ void SDL_UnlockTexture(void *texture)
 	if (real)
 		real(texture);
 	crt_uploaded(texture);
+}
+
+/* The shim knows PICO-8's screen by its SDL texture and that texture's GL
+ * name. Once SDL lets go of it, a texture SDL makes later can come at the
+ * same address and GL can hand out the same name, so forget it: the shim
+ * would otherwise draw from a texture that is gone, or from one that only
+ * looks like the old. */
+static void forget_texture(void *texture)
+{
+	if (!texture)
+		return;
+	if (texture == crt.screen) {
+		crt.screen = NULL;
+		crt.screen_gl = 0;
+		crt.blurred = 0;
+		crt.upload_seen = 0;
+	}
+	if (texture == crt.last) {
+		crt.last = NULL;
+		crt.redraw = 0;
+	}
+	if (texture == locked.texture)
+		locked.texture = NULL;
+}
+
+void SDL_DestroyTexture(void *texture)
+{
+	static void (*real)(void *);
+	if (!real)
+		*(void **)&real = dlsym(RTLD_NEXT, "SDL_DestroyTexture");
+	forget_texture(texture);
+	if (real)
+		real(texture);
+}
+
+/* SDL destroys a renderer's textures itself, without SDL_DestroyTexture,
+ * and its GL context with them, so whatever the shim made in that context
+ * is gone too: set it up again in the next one. */
+void SDL_DestroyRenderer(void *renderer)
+{
+	static void (*real)(void *);
+	if (!real)
+		*(void **)&real = dlsym(RTLD_NEXT, "SDL_DestroyRenderer");
+	forget_texture(crt.screen);
+	forget_texture(crt.last);
+	locked.texture = NULL;
+	crt.ready = 0;
+	ov.ready = 0;
+	ov.have_clean = 0;
+	ov.restoring = 0;
+	for (int i = 0; i < HISTORY; i++)
+		ov.history[i].frame = -1;
+	if (real)
+		real(renderer);
 }
 
 /* Whether the shim draws PICO-8's screen with `look` itself. */

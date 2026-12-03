@@ -1242,8 +1242,11 @@ fn a_cart_unfavourited_in_splore_comes_off_the_shelf() {
     assert!(dir.join("Kalikan.p8.png").is_file());
     assert!(label.is_file());
 
-    // Kalikan is unfavourited; the buns stay.
+    // Kalikan is unfavourited; the buns stay. One list without it might be
+    // one cut short: it comes off once a second is without it too.
     favourites(d.path(), &FAVOURITES.lines().skip(1).collect::<Vec<_>>().join("\n"));
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(dir.join("Kalikan.p8.png").is_file(), "came off after one list");
     pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
     assert!(!dir.join("Kalikan.p8.png").exists(), "the unfavourited cart stayed");
     assert!(!label.exists(), "its label stayed");
@@ -1261,28 +1264,142 @@ fn a_cart_unfavourited_in_splore_comes_off_the_shelf() {
     assert!(dir.join("Kalikan.p8.png").is_file(), "a favourite again stayed off");
 }
 
+const BACKROOMS: &str = "|pico_backrooms-1 |pico_backrooms |0 |a | |pico_backrooms\n";
+const OTHER: &str = "|other-0 |other |0 |a | |other\n";
+
+fn shelved(root: &Path) -> String {
+    std::fs::read_to_string(root.join("Config/pico8_favourites.txt")).unwrap_or_default()
+}
+
+fn record(root: &Path, text: &str) {
+    std::fs::create_dir_all(root.join("Config")).unwrap();
+    std::fs::write(root.join("Config/pico8_favourites.txt"), text).unwrap();
+}
+
 #[test]
 fn a_favourite_shelved_before_slot_kept_its_file_still_comes_off() {
     let d = TempDir::new().unwrap();
     let cart = png(160, 205, |_, _| [0xff, 0, 0x4d, 0xff]);
     bbs_cart(d.path(), "carts", "pico_backrooms-1", &cart);
+    bbs_cart(d.path(), "carts", "other-0", b"\x89PNG\r\n\x1a\nother");
     write_cart(d.path(), "Pico_backrooms.p8.png", &cart);
+    // The owner's own copy, byte for byte, under a name of theirs.
+    write_cart(d.path(), "Backrooms.p8.png", &cart);
     write_cart(d.path(), "Other.p8.png", b"\x89PNG\r\n\x1a\nother");
-    std::fs::create_dir_all(d.path().join("Config")).unwrap();
-    std::fs::write(
-        d.path().join("Config/pico8_favourites.txt"),
-        "pico_backrooms-1\n",
-    )
-    .unwrap();
-    favourites(d.path(), "");
+    record(d.path(), "pico_backrooms-1\nother-0\n");
+    // At boot, while it is still a favourite, the cart slot wrote is found
+    // under the name slot gave it.
+    favourites(d.path(), &format!("{BACKROOMS}{OTHER}"));
+    pico8::stock_shelf(d.path());
+    assert_eq!(
+        shelved(d.path()),
+        "pico_backrooms-1\tPico_backrooms.p8.png\nother-0\tOther.p8.png\n"
+    );
+    favourites(d.path(), OTHER);
+    pico8::shelve_favourites(d.path(), |_| panic!("asked the BBS"));
     pico8::shelve_favourites(d.path(), |_| panic!("asked the BBS"));
     let dir = pico8::carts_dir(d.path());
     assert!(!dir.join("Pico_backrooms.p8.png").exists());
+    assert!(dir.join("Backrooms.p8.png").is_file(), "the owner's copy went");
     assert!(dir.join("Other.p8.png").is_file());
-    assert_eq!(
-        std::fs::read_to_string(d.path().join("Config/pico8_favourites.txt")).unwrap(),
-        ""
+    assert_eq!(shelved(d.path()), "other-0\tOther.p8.png\n");
+}
+
+#[test]
+fn a_favourite_shelved_before_slot_kept_its_file_leaves_a_copy_by_another_name() {
+    let d = TempDir::new().unwrap();
+    let cart = png(160, 205, |_, _| [0xff, 0, 0x4d, 0xff]);
+    bbs_cart(d.path(), "carts", "pico_backrooms-1", &cart);
+    bbs_cart(d.path(), "carts", "other-0", b"\x89PNG\r\n\x1a\nother");
+    write_cart(d.path(), "Backrooms.p8.png", &cart);
+    record(d.path(), "pico_backrooms-1\n");
+    favourites(d.path(), &format!("{BACKROOMS}{OTHER}"));
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    favourites(d.path(), OTHER);
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(
+        pico8::carts_dir(d.path()).join("Backrooms.p8.png").is_file(),
+        "a copy slot never named was taken for slot's"
     );
+}
+
+#[test]
+fn an_empty_or_cut_short_favourites_list_takes_nothing_off() {
+    let d = TempDir::new().unwrap();
+    let cart = png(160, 205, |_, _| [0xff, 0, 0x4d, 0xff]);
+    bbs_cart(d.path(), "carts", "kalikan_menu-6", &cart);
+    bbs_cart(d.path(), "5", "56576", &cart);
+    favourites(d.path(), FAVOURITES);
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    let dir = pico8::carts_dir(d.path());
+    let kalikan = dir.join("Kalikan.p8.png");
+    let buns = dir.join("Mai-chan's Sweet Buns.p8.png");
+    assert!(kalikan.is_file() && buns.is_file());
+    // PICO-8 killed as it wrote the list: nothing of it, or a line cut off
+    // before its id was whole.
+    let cut = &FAVOURITES[..FAVOURITES.find("|56576").unwrap() + 4];
+    for text in ["", "\n", cut, cut, "", ""] {
+        favourites(d.path(), text);
+        pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+        assert!(kalikan.is_file() && buns.is_file(), "{text:?} took a cart off");
+    }
+    assert!(!shelved(d.path()).contains("missed"));
+}
+
+#[test]
+fn a_favourite_comes_off_after_two_lists_from_splore_in_a_row() {
+    let d = TempDir::new().unwrap();
+    let cart = png(160, 205, |_, _| [0xff, 0, 0x4d, 0xff]);
+    bbs_cart(d.path(), "carts", "pico_backrooms-1", &cart);
+    bbs_cart(d.path(), "carts", "other-0", b"\x89PNG\r\n\x1a\nother");
+    favourites(d.path(), &format!("{BACKROOMS}{OTHER}"));
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    let backrooms = pico8::carts_dir(d.path()).join("Pico_backrooms.p8.png");
+    assert!(backrooms.is_file());
+
+    // Missed once, then back: the count starts again.
+    favourites(d.path(), OTHER);
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(shelved(d.path()).contains("pico_backrooms-1\tPico_backrooms.p8.png\tmissed\n"));
+    favourites(d.path(), &format!("{BACKROOMS}{OTHER}"));
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(!shelved(d.path()).contains("missed"));
+    favourites(d.path(), OTHER);
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(backrooms.is_file(), "came off after one list");
+
+    // The list read at boot, or left by a PICO-8 that was killed, does not
+    // count: it may be the same one, or one cut short.
+    pico8::stock_shelf(d.path());
+    pico8::shelve_new_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(backrooms.is_file(), "a list that does not count took it off");
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(!backrooms.exists(), "two lists without it left it on");
+}
+
+#[test]
+fn a_cart_the_owner_has_already_stays_theirs() {
+    let d = TempDir::new().unwrap();
+    let cart = png(160, 205, |_, _| [0xff, 0, 0x4d, 0xff]);
+    bbs_cart(d.path(), "carts", "pico_backrooms-1", &cart);
+    bbs_cart(d.path(), "carts", "other-0", b"\x89PNG\r\n\x1a\nother");
+    // Copied in by hand under the very name slot would give it.
+    write_cart(d.path(), "Pico_backrooms.p8.png", &cart);
+    favourites(d.path(), &format!("{BACKROOMS}{OTHER}"));
+    let added = pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert_eq!(added, 1, "only Other went on");
+    assert_eq!(
+        shelved(d.path()),
+        "pico_backrooms-1\t\nother-0\tOther.p8.png\n"
+    );
+    favourites(d.path(), OTHER);
+    for _ in 0..3 {
+        pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    }
+    let dir = pico8::carts_dir(d.path());
+    assert!(dir.join("Pico_backrooms.p8.png").is_file(), "the owner's cart went");
+    assert!(!dir.join("Pico_backrooms (pico_backrooms-1).p8.png").exists());
 }
 
 #[test]
@@ -1719,4 +1836,221 @@ fn a_cart_on_fake08_gets_glass() {
     let (a, _turn) = playing_on_fake08(d.path());
     assert_eq!(a.screen_shader(), slot_store::Shader::Glass);
     assert_eq!(a.screen_effect(), slot_gfx::ScreenEffect::Glass);
+}
+
+#[test]
+fn an_answer_too_big_for_wget_is_the_servers_trouble_not_the_networks() {
+    let d = TempDir::new().unwrap();
+    let out = d.path().join("cart.p8.png");
+    let big: &'static [u8] = Box::leak(vec![0u8; 9 << 20].into_boxed_slice());
+    // The server may find slot hung up before it was done: its thread is
+    // left to that.
+    let (url, _) = serve_once("200 OK", big);
+    let code = pico8::wget(&args(&[&url, "-q", "-O", out.to_str().unwrap()]));
+    assert_eq!(code, 8, "Splore would take it for no network");
+    assert!(!out.exists());
+}
+
+/// The first bytes of an ELF program for `machine`, little-endian.
+fn elf(machine: u16) -> Vec<u8> {
+    let mut header = b"\x7fELF\x01\x01\x01".to_vec();
+    header.resize(16, 0);
+    header.extend(2u16.to_le_bytes());
+    header.extend(machine.to_le_bytes());
+    header.resize(64, 0);
+    header
+}
+
+const EM_ARM: u16 = 40;
+const EM_X86_64: u16 = 62;
+
+fn pico8_zip(path: &Path, entries: &[(&str, &[u8], u32)]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, body, mode) in entries {
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(*mode);
+        zip.start_file(*name, opts).unwrap();
+        zip.write_all(body).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+fn raspi_zip(path: &Path) {
+    let arm = elf(EM_ARM);
+    pico8_zip(
+        path,
+        &[
+            ("pico-8/pico8_dyn", &arm, 0o644),
+            ("pico-8/pico8", &arm, 0o644),
+            ("pico-8/pico8.dat", b"dat", 0o644),
+        ],
+    );
+}
+
+#[test]
+fn only_the_raspberry_pi_zip_counts_as_pico8() {
+    let d = TempDir::new().unwrap();
+    let bios = d.path().join("BIOS");
+    let intel = elf(EM_X86_64);
+    pico8_zip(
+        &bios.join("pico-8_0.2.7_windows.zip"),
+        &[
+            ("pico-8/pico8.exe", b"MZ", 0o644),
+            ("pico-8/pico8.dat", b"dat", 0o644),
+        ],
+    );
+    pico8_zip(
+        &bios.join("pico-8_0.2.7_osx.zip"),
+        &[("PICO-8.app/Contents/MacOS/pico8", &intel, 0o755)],
+    );
+    pico8_zip(
+        &bios.join("pico-8_0.2.7_amd64.zip"),
+        &[
+            ("pico-8/pico8", &intel, 0o755),
+            ("pico-8/pico8.dat", b"dat", 0o644),
+        ],
+    );
+    assert_eq!(pico8::find_zip(d.path()), None);
+    assert!(!pico8::installed(d.path()), "no zip here runs on the handheld");
+    assert!(matches!(pico8::unpack(d.path()), Ok(None)));
+
+    let raspi = bios.join("pico-8_0.2.6b_raspi.zip");
+    raspi_zip(&raspi);
+    assert_eq!(pico8::find_zip(d.path()), Some(raspi));
+    assert!(pico8::installed(d.path()));
+}
+
+#[test]
+fn the_newest_raspberry_pi_zip_is_the_one() {
+    let d = TempDir::new().unwrap();
+    let bios = d.path().join("BIOS");
+    for name in [
+        "pico-8_0.2.9_raspi.zip",
+        "pico-8_0.2.10_raspi.zip",
+        "pico-8_0.2.10b_raspi.zip",
+        "pico-8_0.2.2c_raspi.zip",
+    ] {
+        raspi_zip(&bios.join(name));
+    }
+    assert_eq!(
+        pico8::find_zip(d.path()),
+        Some(bios.join("pico-8_0.2.10b_raspi.zip"))
+    );
+    let v = pico8::zip_version;
+    assert!(v("pico-8_0.2.9_raspi.zip") < v("pico-8_0.2.10_raspi.zip"));
+    assert!(v("pico-8_0.2.6_raspi.zip") < v("pico-8_0.2.6b_raspi.zip"));
+    assert!(v("pico-8_raspi.zip") < v("pico-8_0.1.0_raspi.zip"));
+    assert_eq!(
+        v("PICO-8_0.2.10_raspi.zip"),
+        vec![(0, String::new()), (2, String::new()), (10, String::new())]
+    );
+}
+
+#[test]
+fn the_pc_build_unzipped_by_hand_is_not_pico8() {
+    let d = TempDir::new().unwrap();
+    let dir = pico8::install_dir(d.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pico8.dat"), b"dat").unwrap();
+    std::fs::write(dir.join("pico8"), elf(EM_X86_64)).unwrap();
+    assert_eq!(pico8::find_binary(&dir), None);
+    assert!(!pico8::installed(d.path()));
+    std::fs::write(dir.join("pico8"), elf(EM_ARM)).unwrap();
+    assert_eq!(pico8::find_binary(&dir).unwrap().0, dir.join("pico8"));
+    assert_eq!(pico8::elf_machine(&elf(EM_ARM)), Some(EM_ARM));
+    assert_eq!(pico8::elf_machine(b"\x7fELF"), None);
+    assert!(!pico8::for_another_machine(b"dyn"));
+}
+
+#[cfg(unix)]
+#[test]
+fn unpacked_binaries_run_as_themselves() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = TempDir::new().unwrap();
+    let arm = elf(EM_ARM);
+    pico8_zip(
+        &d.path().join("BIOS/pico-8_0.2.6b_raspi.zip"),
+        &[
+            ("pico-8/pico8_dyn", &arm, 0o644),
+            ("pico-8/pico8.dat", b"dat", 0o644),
+            ("pico-8/tool", b"#!/bin/sh\n", 0o755),
+        ],
+    );
+    let (binary, _) = pico8::unpack(d.path()).unwrap().unwrap();
+    assert!(pico8::runs_directly(&binary), "the binary can run itself");
+    let dir = pico8::install_dir(d.path());
+    assert!(pico8::runs_directly(&dir.join("tool")), "the zip's own mode is kept");
+    assert!(!pico8::runs_directly(&dir.join("pico8.dat")));
+
+    // One unpacked before slot kept the mode is put right.
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!pico8::runs_directly(&binary));
+    pico8::unpack(d.path()).unwrap().unwrap();
+    assert!(pico8::runs_directly(&binary));
+}
+
+#[test]
+fn the_bbs_is_asked_within_the_time_given_and_never_again_for_a_missing_cart() {
+    use std::time::Duration;
+    let d = TempDir::new().unwrap();
+    let budget = pico8::BbsBudget::new(d.path(), Duration::from_secs(60));
+    let mut asked = Vec::new();
+    let mut ask = |name: &str, answer: fn() -> pico8::Fetched| {
+        budget.ask(name, |left| {
+            assert!(left <= Duration::from_secs(60));
+            asked.push(name.to_string());
+            answer()
+        })
+    };
+    let missing = || pico8::Fetched::Missing;
+    assert!(matches!(ask("gone-0", missing), pico8::Fetched::Missing));
+    assert!(matches!(ask("gone-0", || panic!("asked twice")), pico8::Fetched::Missing));
+    assert!(matches!(ask("busy-0", || pico8::Fetched::Offline), pico8::Fetched::Offline));
+    assert!(matches!(ask("here-0", || pico8::Fetched::Cart(vec![1])), pico8::Fetched::Cart(_)));
+    assert_eq!(asked, ["gone-0", "busy-0", "here-0"]);
+    budget.save();
+
+    // Remembered the next time Splore closes; only what the BBS said it
+    // does not have.
+    let next = pico8::BbsBudget::new(d.path(), Duration::from_secs(60));
+    assert!(matches!(
+        next.ask("gone-0", |_| panic!("asked again")),
+        pico8::Fetched::Missing
+    ));
+    assert!(matches!(
+        next.ask("busy-0", |_| pico8::Fetched::Offline),
+        pico8::Fetched::Offline
+    ));
+
+    // Out of time: nothing more is asked, and the shelf takes it as offline.
+    let spent = pico8::BbsBudget::new(d.path(), Duration::ZERO);
+    favourites(d.path(), FAVOURITES);
+    let added = pico8::shelve_favourites(d.path(), |id| {
+        spent.ask(id, |_| panic!("asked the BBS out of time"))
+    });
+    assert_eq!(added, 0);
+}
+
+#[test]
+fn a_bbs_that_is_down_is_not_taken_for_a_missing_cart() {
+    assert!(matches!(pico8::status_fetched(404), pico8::Fetched::Missing));
+    assert!(matches!(pico8::status_fetched(410), pico8::Fetched::Missing));
+    assert!(matches!(pico8::status_fetched(429), pico8::Fetched::Offline));
+    assert!(matches!(pico8::status_fetched(503), pico8::Fetched::Offline));
+}
+
+#[test]
+fn only_the_first_download_waits_for_the_network() {
+    use std::time::Duration;
+    let d = TempDir::new().unwrap();
+    let file = d.path().join("network-wait");
+    assert_eq!(pico8::take_network_wait(None), Duration::ZERO);
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::ZERO);
+    pico8::give_network_wait(&file, Duration::from_secs(20)).unwrap();
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::from_secs(20));
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::ZERO);
+    pico8::give_network_wait(&file, Duration::ZERO).unwrap();
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::ZERO);
+    std::fs::write(&file, "9999\n").unwrap();
+    assert!(pico8::take_network_wait(Some(&file)) <= Duration::from_secs(20));
 }
