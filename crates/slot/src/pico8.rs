@@ -750,29 +750,118 @@ pub fn find_binary(dir: &Path) -> Option<(PathBuf, Arch)> {
     BINARIES.iter().find_map(|(name, arch)| {
         dirs.iter()
             .map(|d| d.join(name))
-            .find(|p| p.is_file() && p.with_file_name("pico8.dat").is_file())
+            .find(|p| p.is_file() && p.with_file_name("pico8.dat").is_file() && !foreign_binary(p))
             .map(|p| (p, *arch))
     })
 }
 
+/// The ELF machine numbers of 32-bit ARM and of AArch64.
+const EM_ARM: u16 = 40;
+const EM_AARCH64: u16 = 183;
+
+/// The machine an ELF header says its program is for, read in the header's
+/// own byte order; `None` for anything that is not a whole ELF header.
+pub fn elf_machine(header: &[u8]) -> Option<u16> {
+    if header.len() < 20 || !header.starts_with(b"\x7fELF") {
+        return None;
+    }
+    let bytes = [header[18], header[19]];
+    match header[5] {
+        1 => Some(u16::from_le_bytes(bytes)),
+        2 => Some(u16::from_be_bytes(bytes)),
+        _ => None,
+    }
+}
+
+/// True when `header` is plainly a program for another machine than the
+/// handheld: the PC build of PICO-8 put where the Raspberry Pi one goes.
+/// What cannot be read is not held against it.
+pub fn for_another_machine(header: &[u8]) -> bool {
+    elf_machine(header).is_some_and(|m| m != EM_ARM && m != EM_AARCH64)
+}
+
+fn foreign_binary(path: &Path) -> bool {
+    let mut header = Vec::with_capacity(20);
+    let read = std::fs::File::open(path).and_then(|f| f.take(20).read_to_end(&mut header));
+    read.is_ok() && for_another_machine(&header)
+}
+
+/// Each part of a version: its number, and the letter after it.
+pub type ZipVersion = Vec<(u32, String)>;
+
+/// The version in a PICO-8 zip's name, as numbers to compare: `0.2.10` is
+/// `[(0, ""), (2, ""), (10, "")]` and comes after `0.2.9`; `0.2.6b` is
+/// `[(0, ""), (2, ""), (6, "b")]` and comes after `0.2.6`. A name without
+/// one sorts first.
+pub fn zip_version(name: &str) -> ZipVersion {
+    let lower = name.to_ascii_lowercase();
+    let rest = lower.strip_prefix("pico-8").unwrap_or(&lower);
+    let token = rest
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+        .find(|t| t.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or_default();
+    token
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let number = part[..digits].parse().unwrap_or(u32::MAX);
+            (number, part[digits..].to_string())
+        })
+        .collect()
+}
+
+/// Whether the zip at `path` holds a PICO-8 that runs here: `pico8.dat` and
+/// one of `BINARIES` not built for another machine. Lexaloffle's Windows and
+/// Mac zips have no such binary, and the PC one's is for an Intel machine.
+pub fn zip_runs_here(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    let entries: Vec<(String, PathBuf)> = archive
+        .file_names()
+        .filter_map(|n| Some((n.to_string(), inside_install(n)?)))
+        .collect();
+    if !entries.iter().any(|(_, at)| at == Path::new("pico8.dat")) {
+        return false;
+    }
+    entries.iter().any(|(name, at)| {
+        if !BINARIES.iter().any(|(b, _)| at == Path::new(b)) {
+            return false;
+        }
+        let mut header = Vec::with_capacity(20);
+        let read = match archive.by_name(name) {
+            Ok(entry) => entry.take(20).read_to_end(&mut header).is_ok(),
+            Err(_) => false,
+        };
+        read && !for_another_machine(&header)
+    })
+}
+
 /// The Raspberry Pi zip as it comes from Lexaloffle, left whole in `BIOS`
-/// or `BIOS/PICO-8`.
+/// or `BIOS/PICO-8`: of the `pico-8*.zip` there, the newest that holds a
+/// PICO-8 for this machine.
 pub fn find_zip(root: &Path) -> Option<PathBuf> {
     let bios = crate::root::bios_dir(root);
     [install_dir(root), bios].iter().find_map(|dir| {
-        let mut zips: Vec<PathBuf> = std::fs::read_dir(dir)
+        let mut zips: Vec<(ZipVersion, String, PathBuf)> = std::fs::read_dir(dir)
             .ok()?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                name.starts_with("pico-8") && name.ends_with(".zip") && !name.starts_with("._")
+            .filter_map(|p| {
+                let name = p.file_name()?.to_string_lossy().to_ascii_lowercase();
+                let fits =
+                    name.starts_with("pico-8") && name.ends_with(".zip") && !name.starts_with("._");
+                fits.then(|| (zip_version(&name), name, p))
             })
             .collect();
         zips.sort();
-        zips.pop()
+        zips.into_iter()
+            .rev()
+            .map(|(_, _, p)| p)
+            .find(|p| zip_runs_here(p))
     })
 }
 
@@ -781,11 +870,17 @@ pub fn installed(root: &Path) -> bool {
     find_binary(&install_dir(root)).is_some() || find_zip(root).is_some()
 }
 
+/// The most room `unpack` sets aside for an entry before reading it: the
+/// size is only what the zip says, not what it holds.
+const UNPACK_RESERVE: u64 = 16 << 20;
+
 /// Unpacks the Raspberry Pi zip into `BIOS/PICO-8`, dropping its top
 /// `pico-8/` folder, when no binary is there yet. Returns the binary.
 pub fn unpack(root: &Path) -> std::io::Result<Option<(PathBuf, Arch)>> {
     let dir = install_dir(root);
     if let Some(found) = find_binary(&dir) {
+        // One unpacked by an earlier slot, which left it unable to run.
+        make_runnable(&found.0);
         return Ok(Some(found));
     }
     let Some(zip) = find_zip(root) else {
@@ -808,11 +903,35 @@ pub fn unpack(root: &Path) -> std::io::Result<Option<(PathBuf, Arch)>> {
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        let mut bytes = Vec::with_capacity(entry.size().min(UNPACK_RESERVE) as usize);
         entry.read_to_end(&mut bytes)?;
         slot_store::atomic_write(&out, &bytes)?;
+        // The binaries run as themselves, so PICO-8 finds pico8.dat beside
+        // them: `atomic_write` leaves a file that cannot.
+        let binary = BINARIES.iter().any(|(b, _)| inside == Path::new(b));
+        let runs = entry.unix_mode().is_some_and(|m| m & 0o111 != 0);
+        if binary || runs {
+            make_runnable(&out);
+        }
     }
     Ok(find_binary(&dir))
+}
+
+/// Lets `path` run as a program, where the card keeps such a thing; on a
+/// card that does not, PICO-8 goes through its loader.
+fn make_runnable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if runs_directly(path) {
+            return;
+        }
+        if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)) {
+            eprintln!("slot: pico8: {}: {e}", path.display());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Where a zip entry lands under `BIOS/PICO-8`: plain names only, so nothing
