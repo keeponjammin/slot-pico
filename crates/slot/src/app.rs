@@ -7,7 +7,7 @@ mod ports_fetch;
 
 pub use hand_off::HAND_OFF_AT;
 use fork::Fork;
-use hand_off::{boot_screen_of, FIRST_STEP_S, OUTSIDE_HOLD_S};
+use hand_off::{FIRST_STEP_S, OUTSIDE_HOLD_S};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1384,11 +1384,8 @@ impl App {
         crate::server::sweep_names(root);
         slot_store::header_index::load(root);
         crate::boot_time::mark("root");
-        let kid_mode = read_slot_state(root).kid_mode != KidMode::Off;
-        let carts = crate::ports::playable(
-            crate::pico8::playable(root, scan(root).unwrap_or_default()),
-            kid_mode,
-        );
+        let carts = scan(root).unwrap_or_default();
+        let carts = fork::playable_on(root, carts);
         retain_headers(&carts);
         crate::boot_time::mark("scan");
         let mut app = App::new(carts);
@@ -1458,11 +1455,7 @@ impl App {
         };
         self.phase = Phase::Shelf;
         match seated {
-            Some((at, i)) if self.hands_off(&self.shelves[at].1.carts[i]) => {
-                self.shelf_at = at;
-                self.shelf_mut().select(i);
-                self.eject_on_return(i);
-            }
+            Some((at, i)) if self.hands_off(&self.shelves[at].1.carts[i]) => self.eject_seated(at, i),
             Some((at, i)) => {
                 self.shelf_at = at;
                 self.shelf_mut().select(i);
@@ -1497,8 +1490,7 @@ impl App {
         let (Some(root), Some(platform)) = (&self.root, platform) else {
             return;
         };
-        let default = self.default_core(platform);
-        let core = slot_store::core_for_platform(root, stem, platform, default);
+        let core = slot_store::core_for_platform(root, stem, platform, self.default_core(platform));
         let core = crate::pico8::usable(root, core);
         let ring = StateRing::new(root, platform, core, stem);
         match ring.retire_resume(&format_stamp(self.wall_secs())) {
@@ -4778,8 +4770,7 @@ impl App {
             return;
         };
         let (stem, platform) = (cart.stem.clone(), cart.platform);
-        let default = self.default_core(platform);
-        let own = slot_store::core_for_platform(&root, &stem, platform, default);
+        let own = slot_store::core_for_platform(&root, &stem, platform, self.default_core(platform));
         if own == Core::Gpsp {
             return;
         }
@@ -5471,8 +5462,7 @@ impl App {
             return;
         };
         let (stem, platform) = (cart.stem.clone(), cart.platform);
-        let default = self.default_core(platform);
-        let own = slot_store::core_for_platform(&root, &stem, platform, default);
+        let own = slot_store::core_for_platform(&root, &stem, platform, self.default_core(platform));
         let (_, serial) = self.link_mode(&stem);
         let moved = own != self.core
             || (own == Core::Gpsp && self.link_loaded.is_some_and(|loaded| loaded != serial))
@@ -7433,9 +7423,7 @@ impl App {
         self.poll_ble();
         self.keep_ble_warm();
         self.poll_invites();
-        self.poll_ports_fetch();
-        self.poll_port_labels();
-        self.poll_boot_screen();
+        self.poll_pico8_ports();
         self.sync_prejoin();
         self.settle_switch();
         self.sync_bottom_backlight();
@@ -10924,36 +10912,11 @@ impl App {
         }) else {
             return;
         };
-        let outside = self.hands_off(&self.shelf().carts[at]);
-        let rom = self.shelf().carts[at].rom.clone();
-        // Kid mode turned on since the shelf was last scanned still keeps
-        // PortMaster shut.
-        if platform == Platform::Ports && crate::ports::is_portmaster(&rom) && self.kid_locked() {
-            return self.refuse();
-        }
-        // No port starts while the runtime is being replaced under it.
-        if platform == Platform::Ports && (self.fork.ports_fetch.is_some() || self.root.as_ref().is_some_and(|r| !crate::ports::ready_for(r, &rom))) {
-            return self.get_ports_runtime();
-        }
-        if outside && !self.can_hand_off(at) {
-            return self.refuse();
-        }
+        let Some(outside) = self.ready_to_insert(at, platform) else {
+            return;
+        };
         self.seated_platform = Some(platform);
-        self.fork.seated_outside = outside;
-        self.fork.boot = None;
-        self.fork.boot_job = None;
-        if outside {
-            let id = self.fork.boot_next;
-            self.fork.boot_next += 1;
-            let canvas = self.canvas();
-            let (w, h) = (canvas.w.round() as u32, canvas.h.round() as u32);
-            let cart = self.shelf().carts[at].clone();
-            self.fork.boot_job = std::thread::Builder::new()
-                .name("slot-boot-screen".into())
-                .spawn(move || boot_screen_of(&cart, w, h))
-                .ok()
-                .map(|job| (id, job));
-        }
+        self.seat_outside(at, outside);
         eprintln!(
             "slot: launch: insert {cart} at {:.1} ms",
             crate::boot_time::ms()
@@ -13767,11 +13730,7 @@ impl App {
     }
 
     fn adopt_rescan(&mut self, carts: Vec<Cart>) {
-        let carts = match &self.root {
-            Some(root) => crate::pico8::playable(root, carts),
-            None => carts,
-        };
-        let carts = crate::ports::playable(carts, self.state.kid_mode != KidMode::Off);
+        let carts = self.playable(carts);
         retain_headers(&carts);
         if let Some(root) = self.root.clone() {
             self.gifts.retain_games(&root, &carts);

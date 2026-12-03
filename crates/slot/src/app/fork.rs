@@ -43,3 +43,29 @@ pub(super) struct Fork {
     /// owner's own PICO-8) instead of a core slot loads. Set as it goes in.
     pub(super) seated_outside: bool,
 }
+
+/// The carts on the card slot puts on its shelves as it boots: PICO-8 carts slot can play,
+/// and the ports kid mode allows.
+pub(super) fn playable_on(root: &Path, carts: Vec<Cart>) -> Vec<Cart> {
+    let kid_mode = read_slot_state(root).kid_mode != KidMode::Off;
+    crate::ports::playable(crate::pico8::playable(root, carts), kid_mode)
+}
+
+impl App {
+    /// The carts on the card slot puts on its shelves, as `playable_on` as it boots.
+    pub(super) fn playable(&self, carts: Vec<Cart>) -> Vec<Cart> {
+        let carts = match &self.root {
+            Some(root) => crate::pico8::playable(root, carts),
+            None => carts,
+        };
+        crate::ports::playable(carts, self.state.kid_mode != KidMode::Off)
+    }
+
+    /// Keeps up with what PICO-8 and ports do on threads of their own: the ports runtime
+    /// coming in, the ports' labels being cut, and the boot screen being made.
+    pub(super) fn poll_pico8_ports(&mut self) {
+        self.poll_ports_fetch();
+        self.poll_port_labels();
+        self.poll_boot_screen();
+    }
+}

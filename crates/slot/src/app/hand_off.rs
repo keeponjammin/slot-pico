@@ -29,7 +29,7 @@ pub(super) const OUTSIDE_HOLD_S: f32 = 0.3;
 /// The boot screen of `cart`, which slot hands to a program of its own, on a
 /// `w` by `h` screen: a port's screenshot and name, or a PICO-8 cart's label,
 /// pixels kept square, and its name.
-pub(super) fn boot_screen_of(cart: &Cart, w: u32, h: u32) -> crate::boot_screen::Boot {
+fn boot_screen_of(cart: &Cart, w: u32, h: u32) -> crate::boot_screen::Boot {
     let (picture, title) = match cart.platform {
         Platform::Ports => (
             crate::ports::boot_picture(&cart.rom),
@@ -53,10 +53,67 @@ pub(super) fn boot_screen_of(cart: &Cart, w: u32, h: u32) -> crate::boot_screen:
 }
 
 impl App {
+    /// slot starts again with a cart it hands off still in the slot, at `i` on shelf `at`:
+    /// picks up from there and ejects it.
+    pub(super) fn eject_seated(&mut self, at: usize, i: usize) {
+        self.shelf_at = at;
+        self.shelf_mut().select(i);
+        self.eject_on_return(i);
+    }
+
+    /// Readies the cart at `at` to go in, saying whether slot hands it to a program of its
+    /// own, or `None` when it cannot go in now: refused, or waiting for the ports runtime.
+    pub(super) fn ready_to_insert(&mut self, at: usize, platform: Platform) -> Option<bool> {
+        let outside = self.hands_off(&self.shelf().carts[at]);
+        let rom = self.shelf().carts[at].rom.clone();
+        // Kid mode turned on since the shelf was last scanned still keeps
+        // PortMaster shut.
+        if platform == Platform::Ports && crate::ports::is_portmaster(&rom) && self.kid_locked() {
+            self.refuse();
+            return None;
+        }
+        // No port starts while the runtime is being replaced under it.
+        if platform == Platform::Ports
+            && (self.fork.ports_fetch.is_some()
+                || self
+                    .root
+                    .as_ref()
+                    .is_some_and(|r| !crate::ports::ready_for(r, &rom)))
+        {
+            self.get_ports_runtime();
+            return None;
+        }
+        if outside && !self.can_hand_off(at) {
+            self.refuse();
+            return None;
+        }
+        Some(outside)
+    }
+
+    /// Notes whether the cart at `at`, going in, is handed to a program of its own, and if it
+    /// is, starts making its boot screen.
+    pub(super) fn seat_outside(&mut self, at: usize, outside: bool) {
+        self.fork.seated_outside = outside;
+        self.fork.boot = None;
+        self.fork.boot_job = None;
+        if outside {
+            let id = self.fork.boot_next;
+            self.fork.boot_next += 1;
+            let canvas = self.canvas();
+            let (w, h) = (canvas.w.round() as u32, canvas.h.round() as u32);
+            let cart = self.shelf().carts[at].clone();
+            self.fork.boot_job = std::thread::Builder::new()
+                .name("slot-boot-screen".into())
+                .spawn(move || boot_screen_of(&cart, w, h))
+                .ok()
+                .map(|job| (id, job));
+        }
+    }
+
     /// slot starts again after a program it handed a cart to quits. That program left the
     /// screen as slot handed it over, the cart seated in the slot, so slot picks up from
     /// there and ejects the cart onto the shelf.
-    pub(super) fn eject_on_return(&mut self, i: usize) {
+    fn eject_on_return(&mut self, i: usize) {
         let cart = self.shelf().carts[i].clone();
         eprintln!("slot: {} came back from {}, ejecting", cart.stem, cart.platform.name());
         self.seated_platform = Some(cart.platform);
@@ -206,7 +263,7 @@ impl App {
 
     /// Whether the cart at `at` can be handed to the program it runs in, checked before it is
     /// inserted so a cart that cannot run is refused on the shelf, not after its animation.
-    pub(super) fn can_hand_off(&self, at: usize) -> bool {
+    fn can_hand_off(&self, at: usize) -> bool {
         let Some(cart) = self.shelf().carts.get(at) else {
             return false;
         };
