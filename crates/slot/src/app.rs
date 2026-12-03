@@ -6783,6 +6783,9 @@ impl App {
             }
             _ => {}
         }
+        if self.change_pico8_setting(self.playing_row(row), right) {
+            return;
+        }
         if row == QuickRow::WifiPower {
             return self.set_wifi_off(!self.state.wifi_off);
         }
@@ -6804,9 +6807,6 @@ impl App {
             return;
         }
         let row = self.playing_row(row);
-        if self.change_pico8_setting(row, right) {
-            return;
-        }
         if let QuickRow::Saturation | QuickRow::Contrast = row {
             let (level, max) = match row {
                 QuickRow::Saturation => (&mut self.state.saturation, SATURATION_MAX),
@@ -8615,13 +8615,13 @@ impl App {
                     faces: self.quick_menu_faces.as_ref(),
                     ground: self.menu_ground(),
                     palette: self.quick_palette_faces,
-                    gba_bezel: self.bezel_faces(Platform::Gba),
-                    gb_bezel: self.bezel_faces(Platform::Gb),
-                    gbc_bezel: self.bezel_faces(Platform::Gbc),
+                    gba_bezel: self.quick_bezel_faces[bezel_slot(Platform::Gba)],
+                    gb_bezel: self.quick_bezel_faces[bezel_slot(Platform::Gb)],
+                    gbc_bezel: self.quick_bezel_faces[bezel_slot(Platform::Gbc)],
                     bezel: None,
-                    gba_overlay: self.overlay_faces(Platform::Gba),
-                    gb_overlay: self.overlay_faces(Platform::Gb),
-                    gbc_overlay: self.overlay_faces(Platform::Gbc),
+                    gba_overlay: self.quick_overlay_faces[overlay_slot(Platform::Gba)],
+                    gb_overlay: self.quick_overlay_faces[overlay_slot(Platform::Gb)],
+                    gbc_overlay: self.quick_overlay_faces[overlay_slot(Platform::Gbc)],
                     overlay: None,
                     over_game: false,
                     pico8: false,
