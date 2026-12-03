@@ -1720,3 +1720,207 @@ fn a_cart_on_fake08_gets_glass() {
     assert_eq!(a.screen_shader(), slot_store::Shader::Glass);
     assert_eq!(a.screen_effect(), slot_gfx::ScreenEffect::Glass);
 }
+
+/// The first bytes of an ELF program for `machine`, little-endian.
+fn elf(machine: u16) -> Vec<u8> {
+    let mut header = b"\x7fELF\x01\x01\x01".to_vec();
+    header.resize(16, 0);
+    header.extend(2u16.to_le_bytes());
+    header.extend(machine.to_le_bytes());
+    header.resize(64, 0);
+    header
+}
+
+const EM_ARM: u16 = 40;
+const EM_X86_64: u16 = 62;
+
+fn pico8_zip(path: &Path, entries: &[(&str, &[u8], u32)]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, body, mode) in entries {
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(*mode);
+        zip.start_file(*name, opts).unwrap();
+        zip.write_all(body).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+fn raspi_zip(path: &Path) {
+    let arm = elf(EM_ARM);
+    pico8_zip(
+        path,
+        &[
+            ("pico-8/pico8_dyn", &arm, 0o644),
+            ("pico-8/pico8", &arm, 0o644),
+            ("pico-8/pico8.dat", b"dat", 0o644),
+        ],
+    );
+}
+
+#[test]
+fn only_the_raspberry_pi_zip_counts_as_pico8() {
+    let d = TempDir::new().unwrap();
+    let bios = d.path().join("BIOS");
+    let intel = elf(EM_X86_64);
+    pico8_zip(
+        &bios.join("pico-8_0.2.7_windows.zip"),
+        &[
+            ("pico-8/pico8.exe", b"MZ", 0o644),
+            ("pico-8/pico8.dat", b"dat", 0o644),
+        ],
+    );
+    pico8_zip(
+        &bios.join("pico-8_0.2.7_osx.zip"),
+        &[("PICO-8.app/Contents/MacOS/pico8", &intel, 0o755)],
+    );
+    pico8_zip(
+        &bios.join("pico-8_0.2.7_amd64.zip"),
+        &[
+            ("pico-8/pico8", &intel, 0o755),
+            ("pico-8/pico8.dat", b"dat", 0o644),
+        ],
+    );
+    assert_eq!(pico8::find_zip(d.path()), None);
+    assert!(!pico8::installed(d.path()), "no zip here runs on the handheld");
+    assert!(matches!(pico8::unpack(d.path()), Ok(None)));
+
+    let raspi = bios.join("pico-8_0.2.6b_raspi.zip");
+    raspi_zip(&raspi);
+    assert_eq!(pico8::find_zip(d.path()), Some(raspi));
+    assert!(pico8::installed(d.path()));
+}
+
+#[test]
+fn the_newest_raspberry_pi_zip_is_the_one() {
+    let d = TempDir::new().unwrap();
+    let bios = d.path().join("BIOS");
+    for name in [
+        "pico-8_0.2.9_raspi.zip",
+        "pico-8_0.2.10_raspi.zip",
+        "pico-8_0.2.10b_raspi.zip",
+        "pico-8_0.2.2c_raspi.zip",
+    ] {
+        raspi_zip(&bios.join(name));
+    }
+    assert_eq!(
+        pico8::find_zip(d.path()),
+        Some(bios.join("pico-8_0.2.10b_raspi.zip"))
+    );
+    let v = pico8::zip_version;
+    assert!(v("pico-8_0.2.9_raspi.zip") < v("pico-8_0.2.10_raspi.zip"));
+    assert!(v("pico-8_0.2.6_raspi.zip") < v("pico-8_0.2.6b_raspi.zip"));
+    assert!(v("pico-8_raspi.zip") < v("pico-8_0.1.0_raspi.zip"));
+    assert_eq!(
+        v("PICO-8_0.2.10_raspi.zip"),
+        vec![(0, String::new()), (2, String::new()), (10, String::new())]
+    );
+}
+
+#[test]
+fn the_pc_build_unzipped_by_hand_is_not_pico8() {
+    let d = TempDir::new().unwrap();
+    let dir = pico8::install_dir(d.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pico8.dat"), b"dat").unwrap();
+    std::fs::write(dir.join("pico8"), elf(EM_X86_64)).unwrap();
+    assert_eq!(pico8::find_binary(&dir), None);
+    assert!(!pico8::installed(d.path()));
+    std::fs::write(dir.join("pico8"), elf(EM_ARM)).unwrap();
+    assert_eq!(pico8::find_binary(&dir).unwrap().0, dir.join("pico8"));
+    assert_eq!(pico8::elf_machine(&elf(EM_ARM)), Some(EM_ARM));
+    assert_eq!(pico8::elf_machine(b"\x7fELF"), None);
+    assert!(!pico8::for_another_machine(b"dyn"));
+}
+
+#[cfg(unix)]
+#[test]
+fn unpacked_binaries_run_as_themselves() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = TempDir::new().unwrap();
+    let arm = elf(EM_ARM);
+    pico8_zip(
+        &d.path().join("BIOS/pico-8_0.2.6b_raspi.zip"),
+        &[
+            ("pico-8/pico8_dyn", &arm, 0o644),
+            ("pico-8/pico8.dat", b"dat", 0o644),
+            ("pico-8/tool", b"#!/bin/sh\n", 0o755),
+        ],
+    );
+    let (binary, _) = pico8::unpack(d.path()).unwrap().unwrap();
+    assert!(pico8::runs_directly(&binary), "the binary can run itself");
+    let dir = pico8::install_dir(d.path());
+    assert!(pico8::runs_directly(&dir.join("tool")), "the zip's own mode is kept");
+    assert!(!pico8::runs_directly(&dir.join("pico8.dat")));
+
+    // One unpacked before slot kept the mode is put right.
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!pico8::runs_directly(&binary));
+    pico8::unpack(d.path()).unwrap().unwrap();
+    assert!(pico8::runs_directly(&binary));
+}
+
+#[test]
+fn the_bbs_is_asked_within_the_time_given_and_never_again_for_a_missing_cart() {
+    use std::time::Duration;
+    let d = TempDir::new().unwrap();
+    let budget = pico8::BbsBudget::new(d.path(), Duration::from_secs(60));
+    let mut asked = Vec::new();
+    let mut ask = |name: &str, answer: fn() -> pico8::Fetched| {
+        budget.ask(name, |left| {
+            assert!(left <= Duration::from_secs(60));
+            asked.push(name.to_string());
+            answer()
+        })
+    };
+    let missing = || pico8::Fetched::Missing;
+    assert!(matches!(ask("gone-0", missing), pico8::Fetched::Missing));
+    assert!(matches!(ask("gone-0", || panic!("asked twice")), pico8::Fetched::Missing));
+    assert!(matches!(ask("busy-0", || pico8::Fetched::Offline), pico8::Fetched::Offline));
+    assert!(matches!(ask("here-0", || pico8::Fetched::Cart(vec![1])), pico8::Fetched::Cart(_)));
+    assert_eq!(asked, ["gone-0", "busy-0", "here-0"]);
+    budget.save();
+
+    // Remembered the next time Splore closes; only what the BBS said it
+    // does not have.
+    let next = pico8::BbsBudget::new(d.path(), Duration::from_secs(60));
+    assert!(matches!(
+        next.ask("gone-0", |_| panic!("asked again")),
+        pico8::Fetched::Missing
+    ));
+    assert!(matches!(
+        next.ask("busy-0", |_| pico8::Fetched::Offline),
+        pico8::Fetched::Offline
+    ));
+
+    // Out of time: nothing more is asked, and the shelf takes it as offline.
+    let spent = pico8::BbsBudget::new(d.path(), Duration::ZERO);
+    favourites(d.path(), FAVOURITES);
+    let added = pico8::shelve_favourites(d.path(), |id| {
+        spent.ask(id, |_| panic!("asked the BBS out of time"))
+    });
+    assert_eq!(added, 0);
+}
+
+#[test]
+fn a_bbs_that_is_down_is_not_taken_for_a_missing_cart() {
+    assert!(matches!(pico8::status_fetched(404), pico8::Fetched::Missing));
+    assert!(matches!(pico8::status_fetched(410), pico8::Fetched::Missing));
+    assert!(matches!(pico8::status_fetched(429), pico8::Fetched::Offline));
+    assert!(matches!(pico8::status_fetched(503), pico8::Fetched::Offline));
+}
+
+#[test]
+fn only_the_first_download_waits_for_the_network() {
+    use std::time::Duration;
+    let d = TempDir::new().unwrap();
+    let file = d.path().join("network-wait");
+    assert_eq!(pico8::take_network_wait(None), Duration::ZERO);
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::ZERO);
+    pico8::give_network_wait(&file, Duration::from_secs(20)).unwrap();
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::from_secs(20));
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::ZERO);
+    pico8::give_network_wait(&file, Duration::ZERO).unwrap();
+    assert_eq!(pico8::take_network_wait(Some(&file)), Duration::ZERO);
+    std::fs::write(&file, "9999\n").unwrap();
+    assert!(pico8::take_network_wait(Some(&file)) <= Duration::from_secs(20));
+}

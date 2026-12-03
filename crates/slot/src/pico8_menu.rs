@@ -104,11 +104,14 @@ pub fn still_of(screen: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Where PICO-8's screen goes on a panel of `panel`, as the shim saw it:
-/// `None` when it is not on the panel at all.
+/// `None` when it is not on the panel at all. The shim's numbers are only
+/// what is in the shared file, so sums that do not fit are not on it either.
 pub fn place_on(place: [i32; 4], panel: (u32, u32)) -> Option<[f32; 4]> {
     let [x, y, w, h] = place;
-    let (pw, ph) = (panel.0 as i32, panel.1 as i32);
-    let on = w > 0 && h > 0 && x < pw && y < ph && x + w > 0 && y + h > 0;
+    let pw = i32::try_from(panel.0).unwrap_or(i32::MAX);
+    let ph = i32::try_from(panel.1).unwrap_or(i32::MAX);
+    let ends = |at: i32, len: i32| at.checked_add(len).is_some_and(|end| end > 0);
+    let on = w > 0 && h > 0 && x < pw && y < ph && ends(x, w) && ends(y, h);
     on.then(|| place.map(|v| v as f32))
 }
 
@@ -755,8 +758,8 @@ mod screen {
         /// The tint the shim gave PICO-8's frames, taken off the backdrop
         /// so the compositor's grade puts it on once, as in slot.
         tint: [f32; 3],
-        /// The mouth of the cart PICO-8 is running, in `kept.mouths`.
-        mouth: Option<usize>,
+        /// Whether `kept.mouth` is the cart PICO-8 is running.
+        seated: bool,
         /// The first row of the buffer PICO-8 had on screen when it was
         /// stopped. The menu draws into the other buffer and shows it, so
         /// this one goes back on screen before PICO-8 carries on.
@@ -784,8 +787,12 @@ mod screen {
         backdrop: Option<(TexId, u32, u32)>,
         /// PICO-8's screen under the menu, as `super::still_of` makes it.
         still: Option<TexId>,
-        /// Each cart seated so far, with whether slot was light.
-        mouths: Vec<(String, bool, Mouth)>,
+        /// The cart seated last, with whether slot was light.
+        mouth: Option<(String, bool, Mouth)>,
+        /// The slot under the mouth, dark and light, each uploaded once.
+        slots: [Option<(TexId, TexId)>; 2],
+        /// Textures of carts seated before, for the next cart to reuse.
+        spare: Vec<TexId>,
         status: Option<Status>,
     }
 
@@ -805,7 +812,9 @@ mod screen {
                 toasts: Vec::new(),
                 backdrop: None,
                 still: None,
-                mouths: Vec::new(),
+                mouth: None,
+                slots: [None, None],
+                spare: Vec::new(),
                 status: None,
             }
         }
@@ -864,7 +873,7 @@ mod screen {
                 kept,
                 show_backdrop: false,
                 tint: [1.0; 3],
-                mouth: None,
+                seated: false,
                 home: None,
                 shader: QuickValue::Off,
                 look: slot_store::Shader::Off,
@@ -958,24 +967,20 @@ mod screen {
 
         /// Seats the cart slot handed to PICO-8 in the mouth under the menu:
         /// its face, the plastic behind a clear one, and the slot in slot's
-        /// light or dark. Built once per cart and kept, so it is cheap to call
-        /// before the menu is ever opened. Without the cart, the menu goes on
-        /// without the mouth.
+        /// light or dark. Built once and kept until another cart is seated,
+        /// so it is cheap to call before the menu is ever opened. Without the
+        /// cart, the menu goes on without the mouth.
         pub fn seat(&mut self, root: &Path, state: &SlotState) {
-            if self.mouth.is_some() {
+            if self.seated {
                 return;
             }
             let Some(stem) = state.cart.as_deref() else {
                 return;
             };
             let light = state.appearance.light();
-            if let Some(i) = self
-                .kept
-                .mouths
-                .iter()
-                .position(|(s, l, _)| s == stem && *l == light)
-            {
-                self.mouth = Some(i);
+            let kept = &mut self.kept;
+            if kept.mouth.as_ref().is_some_and(|(s, l, _)| s == stem && *l == light) {
+                self.seated = true;
                 return;
             }
             let cart = slot_store::scan_platform(root, Platform::Pico8)
@@ -985,8 +990,21 @@ mod screen {
                 eprintln!("slot: pico8: menu: {stem} is not on the shelf, no mouth");
                 return;
             };
+            // Only the cart seated last is kept: the compositor cannot free
+            // a texture, so the next cart is drawn into the last one's.
+            if let Some((_, _, old)) = kept.mouth.take() {
+                kept.spare.push(old.face);
+                kept.spare.extend(old.behind.into_iter().flatten());
+            }
             let c = &mut self.compositor;
-            let mut up = |f: slot_ui::CartFace| c.create_texture(f.w, f.h, &f.rgba);
+            let spare = &mut kept.spare;
+            let mut up = |f: slot_ui::CartFace| match spare.pop() {
+                Some(tex) => {
+                    c.update_texture(tex, f.w, f.h, &f.rgba);
+                    tex
+                }
+                None => c.create_texture(f.w, f.h, &f.rgba),
+            };
             let face = up(slot_ui::cart_face(&cart));
             let behind = match slot_ui::shows_interior(&cart) {
                 true => [
@@ -996,20 +1014,22 @@ mod screen {
                 false => [None, None],
             };
             // The slot itself is the same under every cart.
-            let slot = match self.kept.mouths.iter().find(|(_, l, _)| *l == light) {
-                Some((_, _, m)) => m.slot,
+            let slot = match kept.slots[usize::from(light)] {
+                Some(slot) => slot,
                 None => {
                     let (back, front) = match light {
                         true => (slot_ui::slot_back_light(), slot_ui::slot_front_light()),
                         false => (slot_ui::slot_back(), slot_ui::slot_front()),
                     };
-                    (
+                    let slot = (
                         c.create_texture(slot_ui::SLOT_W, slot_ui::SLOT_H, back),
                         c.create_texture(slot_ui::SLOT_W, slot_ui::SLOT_H, front),
-                    )
+                    );
+                    kept.slots[usize::from(light)] = Some(slot);
+                    slot
                 }
             };
-            self.kept.mouths.push((
+            kept.mouth = Some((
                 stem.to_string(),
                 light,
                 Mouth {
@@ -1019,7 +1039,7 @@ mod screen {
                     slot,
                 },
             ));
-            self.mouth = Some(self.kept.mouths.len() - 1);
+            self.seated = true;
         }
 
         /// The battery and the time for the top corners, in the ink slot
@@ -1222,7 +1242,7 @@ mod screen {
             }
             if footer > 0.0 {
                 let start = out.len();
-                if let Some((_, _, m)) = self.mouth.and_then(|i| self.kept.mouths.get(i)) {
+                if let Some((_, _, m)) = self.kept.mouth.as_ref().filter(|_| self.seated) {
                     SlotChrome {
                         cart: &m.cart,
                         face: Some(m.face),
