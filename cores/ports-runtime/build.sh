@@ -104,7 +104,7 @@ PYTHON_UNUSED="ensurepip idlelib lib2to3 pydoc_data tkinter turtledemo turtle.py
 # The runtime's generation: slot asks for at least the one it was made
 # with, and gets the runtime again when the card has an older one. Raise it
 # whenever slot needs something a runtime on a card may not have.
-GENERATION=4
+GENERATION=5
 
 # fetch URL SHA256 NAME: a download in $cache, checked.
 fetch() {
