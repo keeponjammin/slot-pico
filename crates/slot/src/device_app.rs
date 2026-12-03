@@ -220,6 +220,7 @@ pub fn run() {
             None => {}
         }
         if frontend.relaunching() {
+            slot::pico8::finish_quitting();
             frontend.relaunch();
             return;
         }
@@ -227,11 +228,13 @@ pub fn run() {
             frontend.repair();
         }
         if frontend.powering_off() {
+            slot::pico8::finish_quitting();
             frontend.poweroff();
             return;
         }
         if slot::crash::stopping() {
             eprintln!("slot: told to stop, saving first");
+            slot::pico8::finish_quitting();
             frontend.stop();
             return;
         }

@@ -1728,15 +1728,16 @@ pub fn write_next(run: &Path, launch: &Launch) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-pub use runner::{play, run, still_quitting, Ended, Window};
+pub use runner::{finish_quitting, play, run, still_quitting, Ended, Window};
 
 #[cfg(unix)]
 mod runner {
     use std::fs::File;
     use std::io::Read;
     use std::os::unix::io::AsRawFd;
+    use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command};
+    use std::process::{Child, Command, ExitStatus};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -1781,9 +1782,10 @@ mod runner {
             .is_some_and(|h| !h.is_finished())
     }
 
-    /// Waits for a PICO-8 still quitting from the last game, so two never
-    /// run at once.
-    fn wait_for_the_last() {
+    /// Waits for a PICO-8 still quitting from the last game, which is killed
+    /// once `QUIT_GRACE` is up: so two never run at once, and so none is left
+    /// running when slot stops, starts again or powers off.
+    pub fn finish_quitting() {
         let last = QUITTING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1796,6 +1798,7 @@ mod runner {
     /// Lets PICO-8 finish quitting while slot carries on: it was told to,
     /// and is killed if it is still there after `QUIT_GRACE`.
     fn leave_quitting(mut child: Child, since: Instant) {
+        let pid = child.id() as libc::pid_t;
         let reaper = std::thread::Builder::new()
             .name("slot-pico8-quit".into())
             .spawn(move || {
@@ -1811,7 +1814,7 @@ mod runner {
                         }
                         Ok(None) if since.elapsed() > QUIT_GRACE => {
                             eprintln!("slot: pico8: did not quit, killing it");
-                            let _ = child.kill();
+                            signal(pid, libc::SIGKILL);
                             let _ = child.wait();
                             return;
                         }
@@ -1829,8 +1832,23 @@ mod runner {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
             }
-            Err(e) => eprintln!("slot: pico8: {e}"),
+            Err(e) => {
+                eprintln!("slot: pico8: {e}, killing it");
+                signal(pid, libc::SIGKILL);
+            }
         }
+    }
+
+    /// Signals PICO-8 and what it started, `sh` and the `wget` under it:
+    /// PICO-8 leads a process group of its own.
+    fn signal(pid: libc::pid_t, sig: libc::c_int) {
+        unsafe { libc::kill(-pid, sig) };
+    }
+
+    /// Asks PICO-8 to quit, stopped or not.
+    fn ask_to_quit(pid: libc::pid_t) {
+        signal(pid, libc::SIGTERM);
+        signal(pid, libc::SIGCONT);
     }
 
     /// Time since slot started, to line the runner's steps up with slot's.
@@ -1875,7 +1893,7 @@ mod runner {
         window: Window,
         seated: Option<Still>,
     ) -> Ended {
-        wait_for_the_last();
+        finish_quitting();
         eprintln!("slot: pico8: playing at {}", at());
         let (mut overlay, lent) = match window {
             Window::Own => (None, false),
@@ -1946,7 +1964,10 @@ mod runner {
             .current_dir(&install)
             .env("LD_LIBRARY_PATH", library_path(&install, arch))
             .env("HOME", home_dir(root))
-            .env("SDL_GAMECONTROLLERCONFIG", mappings.join("\n"));
+            .env("SDL_GAMECONTROLLERCONFIG", mappings.join("\n"))
+            // Its own group, so stopping, carrying on and quitting reach
+            // the downloads Splore runs as well as PICO-8.
+            .process_group(0);
         for (var, path) in gl_drivers(&library_dirs(&install, arch)) {
             eprintln!("slot: pico8: {var}={}", path.display());
             command.env(var, path);
@@ -2001,7 +2022,7 @@ mod runner {
         // ejects it. Splore is waited for: what it downloaded goes on the
         // shelf once it is done.
         let leave = lent && matches!(launch, Launch::Cart(_));
-        let code = watch(
+        let ended = watch(
             &mut child,
             keymap,
             &mut platform,
@@ -2014,8 +2035,12 @@ mod runner {
             leave,
         );
         platform.set_backlight(state.brightness + 1);
-        match code {
-            Some(code) => eprintln!("slot: pico8: exited {code} at {}", at()),
+        match ended {
+            Some(status) => eprintln!(
+                "slot: pico8: exited {} at {}",
+                status.code().unwrap_or(-1),
+                at()
+            ),
             None => {
                 eprintln!("slot: pico8: back to slot at {}, PICO-8 still quitting", at());
                 leave_quitting(child, Instant::now());
@@ -2026,7 +2051,20 @@ mod runner {
         // shelf again once it has the device back.
         if *launch == Launch::Splore {
             let agent = crate::update::agent(BBS_TIMEOUT);
-            let added = shelve_favourites(root, |id| fetch_bbs(&agent, id));
+            // slot told to stop asks the BBS for nothing more.
+            let online = !crate::crash::stopping();
+            let fetch = |id: &str| match online {
+                true => fetch_bbs(&agent, id),
+                false => Fetched::Offline,
+            };
+            // A PICO-8 killed may have been writing its favourites: that
+            // list puts carts on, but counts for nothing towards taking any
+            // off.
+            let killed = ended.is_none_or(|s| s.signal() == Some(libc::SIGKILL));
+            let added = match killed {
+                false => shelve_favourites(root, fetch),
+                true => shelve_new_favourites(root, fetch),
+            };
             if added > 0 {
                 eprintln!("slot: pico8: {added} favourite(s) put on the shelf");
             }
@@ -2034,8 +2072,11 @@ mod runner {
             // on from the shelf, where there is no network.
             let loaded = fetch_loaded_carts(
                 root,
-                |name| fetch_bbs_info(&agent, name),
-                |id| fetch_bbs(&agent, id),
+                |name| match online {
+                    true => fetch_bbs_info(&agent, name),
+                    false => Fetched::Offline,
+                },
+                fetch,
             );
             if loaded > 0 {
                 eprintln!("slot: pico8: {loaded} cart(s) the shelf's games load fetched");
@@ -2112,14 +2153,15 @@ mod runner {
 
     /// Waits for PICO-8, reading the buttons it leaves alone. A MENU tap
     /// stops it under slot's in-game menu; holding MENU, or Exit Game, asks
-    /// it to quit. POWER turns the screen off and stops it until POWER
-    /// again. Closing the lid of a clamshell does the same until it opens.
+    /// it to quit, as slot being told to stop does. POWER turns the screen
+    /// off and stops it until POWER again. Closing the lid of a clamshell
+    /// does the same until it opens. Neither stops a PICO-8 quitting.
     /// The volume keys and the brightness shortcuts work as in slot, with
     /// slot's HUD over the game, when `shared` reaches the shim. The
     /// Screenshot shortcut keeps what is on screen with the cart's other
     /// screenshots.
     ///
-    /// Returns PICO-8's exit code, or `None` when `leave` let slot have the
+    /// Returns how PICO-8 exited, or `None` when `leave` let slot have the
     /// screen back while PICO-8 was still quitting.
     #[allow(clippy::too_many_arguments)]
     fn watch(
@@ -2133,7 +2175,7 @@ mod runner {
         overlay: &mut Option<Overlay>,
         seated: Option<Still>,
         leave: bool,
-    ) -> Option<i32> {
+    ) -> Option<ExitStatus> {
         let nodes: Vec<PathBuf> = keymap.pick_devices(Path::new(DEV), Path::new(SYS));
         let files: Vec<File> = nodes.iter().filter_map(|n| File::open(n).ok()).collect();
         for f in &files {
@@ -2196,7 +2238,7 @@ mod runner {
                     },
                     (_, None) => blank_screen(),
                 }
-                return Some(status.code().unwrap_or(-1));
+                return Some(status);
             }
             if let (Some(_), true) = (quitting, leave) {
                 if unsaved.is_some() {
@@ -2207,10 +2249,27 @@ mod runner {
             if let Some(at) = quitting {
                 if at.elapsed() > QUIT_GRACE {
                     eprintln!("slot: pico8: did not quit, killing it");
-                    let _ = child.kill();
+                    signal(sleep.pid, libc::SIGKILL);
                 }
             }
-            if let Some(shut) = hall.as_deref().and_then(read_hall) {
+            // slot told to stop: PICO-8 is asked to quit as from the menu,
+            // with the same grace, and slot stops once it has.
+            if quitting.is_none() && crate::crash::stopping() {
+                eprintln!("slot: pico8: slot told to stop, asking PICO-8 to quit");
+                for f in &files {
+                    grab(f, false);
+                }
+                match &seated {
+                    Some(s) => s.show(),
+                    None => blank_screen(),
+                }
+                ask_to_quit(sleep.pid);
+                quitting = Some(Instant::now());
+                continue;
+            }
+            // Sleeping now would stop a PICO-8 that is quitting until the
+            // grace is up and it is killed.
+            if let (Some(shut), None) = (hall.as_deref().and_then(read_hall), quitting) {
                 if let Some(shut) = lid.moved(shut) {
                     sleep.set(shut, platform);
                 }
@@ -2239,7 +2298,7 @@ mod runner {
                 };
                 for ev in buf[..read].chunks_exact(EVENT_BYTES).filter_map(decode) {
                     if ev.kind == EV_SW && ev.code == SW_LID {
-                        if let Some(shut) = lid.moved(ev.value != 0) {
+                        if let (Some(shut), None) = (lid.moved(ev.value != 0), quitting) {
                             sleep.set(shut, platform);
                         }
                         continue;
@@ -2250,8 +2309,10 @@ mod runner {
                     };
                     for raw in raws {
                         if raw == RawEvent::Down(Btn::Power) {
-                            let to = !sleep.asleep;
-                            sleep.set(to, platform);
+                            if quitting.is_none() {
+                                let to = !sleep.asleep;
+                                sleep.set(to, platform);
+                            }
                             continue;
                         }
                         actions.extend(gestures.feed(raw, now));
@@ -2334,7 +2395,7 @@ mod runner {
                             eprintln!("slot: pico8: menu: no screen, carrying on");
                             menu = Menu::default();
                             sleep.held = false;
-                            unsafe { libc::kill(sleep.pid, libc::SIGCONT) };
+                            signal(sleep.pid, libc::SIGCONT);
                             continue;
                         };
                         eprintln!("slot: pico8: menu");
@@ -2395,7 +2456,7 @@ mod runner {
                         }
                         gestures.set_context(Context::Game);
                         sleep.held = false;
-                        unsafe { libc::kill(sleep.pid, libc::SIGCONT) };
+                        signal(sleep.pid, libc::SIGCONT);
                     }
                     Step::Quit => {
                         eprintln!("slot: pico8: back to slot, asked at {}", at());
@@ -2421,10 +2482,7 @@ mod runner {
                             (None, Some(s)) => s.show(),
                             (_, None) => blank_screen(),
                         }
-                        unsafe {
-                            libc::kill(sleep.pid, libc::SIGTERM);
-                            libc::kill(sleep.pid, libc::SIGCONT);
-                        }
+                        ask_to_quit(sleep.pid);
                         quitting = Some(Instant::now());
                         break;
                     }
@@ -2550,7 +2608,7 @@ mod runner {
     /// Stops PICO-8 and waits, briefly, until it has: its last frame must be
     /// on the screen before the framebuffer is copied.
     fn stop(pid: libc::pid_t) {
-        unsafe { libc::kill(pid, libc::SIGSTOP) };
+        signal(pid, libc::SIGSTOP);
         let stat = format!("/proc/{pid}/stat");
         for _ in 0..40 {
             let stopped = std::fs::read_to_string(&stat)
@@ -2610,13 +2668,13 @@ mod runner {
             eprintln!("slot: pico8: {}", if asleep { "sleep" } else { "wake" });
             match asleep {
                 true => {
-                    unsafe { libc::kill(self.pid, libc::SIGSTOP) };
+                    signal(self.pid, libc::SIGSTOP);
                     platform.set_backlight(0);
                 }
                 false => {
                     platform.set_backlight(self.backlight);
                     if !self.held {
-                        unsafe { libc::kill(self.pid, libc::SIGCONT) };
+                        signal(self.pid, libc::SIGCONT);
                     }
                 }
             }
