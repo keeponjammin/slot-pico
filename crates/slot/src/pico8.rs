@@ -132,7 +132,7 @@ pub fn stock_shelf(root: &Path) {
             false => eprintln!("slot: pico8: could not write {}", cart.display()),
         }
     }
-    shelve_favourites(root, |_| Fetched::Offline);
+    shelve_new_favourites(root, |_| Fetched::Offline);
     write_labels(root);
 }
 
@@ -156,8 +156,9 @@ pub fn playable(root: &Path, mut carts: Vec<slot_store::Cart>) -> Vec<slot_store
 
 /// Where PICO-8 lists the carts favourited in Splore, in its home.
 const FAVOURITES: &str = "favourites.txt";
-/// The favourites slot has put on the shelf, one id a line, so each goes on
-/// once and one taken off the shelf stays off.
+/// The favourites slot has put on the shelf, one a line, so each goes on
+/// once, one taken off the shelf stays off, and slot takes off only what it
+/// put there.
 const SHELVED: &str = "Config/pico8_favourites.txt";
 
 /// A cart favourited in Splore.
@@ -275,29 +276,50 @@ pub fn shelf_name(title: &str, id: &str) -> String {
     }
 }
 
-/// A favourite slot put on the shelf: its BBS id and the file it became, as a
-/// line `id<TAB>file` of `SHELVED`. Lines from before slot kept the file are
-/// the id alone.
+/// A favourite slot put on the shelf, as a line of `SHELVED`: its BBS id, a
+/// tab and the file slot wrote for it, and a tab and `missed` once a list of
+/// favourites came without it. An empty file is a favourite the owner had on
+/// the shelf already: slot wrote nothing for it, so takes nothing off. Lines
+/// from before slot kept the file are the id alone.
 struct Shelved {
     id: String,
-    file: Option<String>,
+    ours: Ours,
+    /// The last whole list of favourites Splore left was without it.
+    missed: bool,
 }
+
+/// What of a shelved favourite is slot's own, to take off again.
+#[derive(Clone, PartialEq, Eq)]
+enum Ours {
+    /// The cart slot wrote, by its name in the carts folder.
+    File(String),
+    /// Nothing: the cart was on the shelf before slot shelved it.
+    Nothing,
+    /// Not yet known: shelved before slot kept the file.
+    Unknown,
+}
+
+/// Marks a line of `SHELVED` whose favourite the last list was without.
+const MISSED: &str = "missed";
 
 fn read_shelved(record: &Path) -> Vec<Shelved> {
     std::fs::read_to_string(record)
         .unwrap_or_default()
         .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| match l.split_once('\t') {
-            Some((id, file)) => Shelved {
-                id: id.trim().to_string(),
-                file: Some(file.trim().to_string()).filter(|f| !f.is_empty()),
-            },
-            None => Shelved {
-                id: l.to_string(),
-                file: None,
-            },
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let mut fields = l.split('\t').map(str::trim);
+            let id = fields.next().unwrap_or_default().to_string();
+            let ours = match fields.next() {
+                None => Ours::Unknown,
+                Some("") => Ours::Nothing,
+                Some(file) => Ours::File(file.to_string()),
+            };
+            Shelved {
+                id,
+                ours,
+                missed: fields.any(|f| f == MISSED),
+            }
         })
         .collect()
 }
@@ -305,9 +327,20 @@ fn read_shelved(record: &Path) -> Vec<Shelved> {
 fn write_shelved(root: &Path, record: &Path, shelved: &[Shelved]) {
     let text: String = shelved
         .iter()
-        .map(|s| match &s.file {
-            Some(file) => format!("{}\t{file}\n", s.id),
-            None => format!("{}\n", s.id),
+        .map(|s| {
+            let file = match &s.ours {
+                Ours::Unknown if !s.missed => None,
+                Ours::File(file) => Some(file.as_str()),
+                _ => Some(""),
+            };
+            let mut line = s.id.clone();
+            if let Some(file) = file {
+                line = format!("{line}\t{file}");
+            }
+            if s.missed {
+                line = format!("{line}\t{MISSED}");
+            }
+            line + "\n"
         })
         .collect();
     let _ = std::fs::create_dir_all(root.join("Config"));
@@ -316,33 +349,47 @@ fn write_shelved(root: &Path, record: &Path, shelved: &[Shelved]) {
     }
 }
 
-/// The cart on the shelf a favourite became: the file slot wrote it to, or,
-/// for one shelved before slot kept that, the cart that is Splore's copy of
-/// it byte for byte.
-fn shelved_cart(root: &Path, home: &Path, shelved: &Shelved) -> Option<PathBuf> {
+/// The files a favourite may go on the shelf as, in the order slot tries
+/// them: its name, then its name with its id when that one is taken.
+fn shelf_files(fav: &Favourite) -> [String; 2] {
+    let name = shelf_name(&fav.title, &fav.id);
+    [
+        format!("{name}.p8.png"),
+        format!("{name} ({}).p8.png", fav.id),
+    ]
+}
+
+/// What a favourite shelved before slot kept its file became: the cart under
+/// one of the names slot gives a favourite that is Splore's copy byte for
+/// byte. A copy under any other name is the owner's, and stays.
+fn shelved_before(root: &Path, home: &Path, fav: &Favourite) -> Ours {
+    let Some(bytes) = bbs_cart(home, &fav.id).and_then(|p| std::fs::read(p).ok()) else {
+        return Ours::Nothing;
+    };
     let dir = carts_dir(root);
-    if let Some(file) = &shelved.file {
-        // Only a plain name in the carts folder: the record is a file on the card.
-        let plain = Path::new(file).file_name().is_some_and(|n| n == file.as_str());
-        return plain.then(|| dir.join(file)).filter(|p| p.is_file());
-    }
-    let bytes = std::fs::read(bbs_cart(home, &shelved.id)?).ok()?;
-    std::fs::read_dir(&dir)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| is_cart(p) && !is_splore(p))
-        .find(|p| std::fs::read(p).is_ok_and(|b| b == bytes))
+    shelf_files(fav)
+        .into_iter()
+        .find(|n| std::fs::read(dir.join(n)).is_ok_and(|b| b == bytes))
+        .map_or(Ours::Nothing, Ours::File)
+}
+
+/// The cart slot wrote for a favourite, if it is still on the shelf.
+fn shelved_cart(root: &Path, shelved: &Shelved) -> Option<PathBuf> {
+    let Ours::File(file) = &shelved.ours else {
+        return None;
+    };
+    // Only a plain name in the carts folder: the record is a file on the card.
+    let plain = Path::new(file).file_name().is_some_and(|n| n == file.as_str());
+    let cart = carts_dir(root).join(file);
+    (plain && cart.is_file() && !is_splore(&cart)).then_some(cart)
 }
 
 /// Takes a favourite that is no longer one off the shelf: its cart, its label
 /// and the core picked for it. Its saves stay, for if it comes back.
-fn take_off_shelf(root: &Path, home: &Path, shelved: &Shelved) {
-    let Some(cart) = shelved_cart(root, home, shelved) else {
+fn take_off_shelf(root: &Path, shelved: &Shelved) {
+    let Some(cart) = shelved_cart(root, shelved) else {
         return;
     };
-    if is_splore(&cart) {
-        return;
-    }
     if let Err(e) = std::fs::remove_file(&cart) {
         eprintln!("slot: pico8: {}: {e}", cart.display());
         return;
@@ -365,14 +412,43 @@ fn take_off_shelf(root: &Path, home: &Path, shelved: &Shelved) {
     }
 }
 
-/// Keeps the PICO-8 shelf in step with Splore's favourites. Every cart
-/// favourited there goes on, once each, as a `.p8.png` under its title: the
-/// cart is Splore's own copy when it has one, or whatever `fetch` gets from
-/// the BBS. One slot put on and the owner has since unfavourited comes off
-/// again. A cart taken off the shelf by hand stays off while it is still a
-/// favourite. Returns how many went on; their labels are drawn with the
-/// others' at the next boot.
-pub fn shelve_favourites(root: &Path, mut fetch: impl FnMut(&str) -> Fetched) -> usize {
+/// Whether `text` reads as a list of favourites PICO-8 finished writing: at
+/// least one favourite in it, and its last line with all its fields. A write
+/// cut short, by PICO-8 being killed or the power going, leaves the file
+/// empty or its last line short. One cut between two lines looks whole,
+/// which is why a favourite comes off only once two lists in a row are
+/// without it.
+fn whole_list(text: &str, favourites: &[Favourite]) -> bool {
+    !favourites.is_empty()
+        && text
+            .lines()
+            .rfind(|l| !l.trim().is_empty())
+            .is_some_and(|l| l.split('|').count() >= 7)
+}
+
+/// Keeps the PICO-8 shelf in step with Splore's favourites, once Splore has
+/// quit. Every cart favourited there goes on, once each, as a `.p8.png`
+/// under its title: the cart is Splore's own copy when it has one, or
+/// whatever `fetch` gets from the BBS. A favourite the owner has on the
+/// shelf already, byte for byte, stays theirs: slot writes nothing for it,
+/// and so takes nothing off for it. One slot put on comes off again once
+/// the owner has unfavourited it: when the lists two Splores in a row left
+/// are both whole and both without it, so that a list cut short never
+/// empties the shelf. A cart taken off the shelf by hand stays off while it
+/// is still a favourite. Returns how many went on; their labels are drawn
+/// with the others' at the next boot.
+pub fn shelve_favourites(root: &Path, fetch: impl FnMut(&str) -> Fetched) -> usize {
+    shelve(root, true, fetch)
+}
+
+/// As `shelve_favourites`, without counting the list towards taking a cart
+/// off: for the list read at boot, which no Splore has written since it was
+/// last read, or one PICO-8 was killed while it may have been writing.
+pub fn shelve_new_favourites(root: &Path, fetch: impl FnMut(&str) -> Fetched) -> usize {
+    shelve(root, false, fetch)
+}
+
+fn shelve(root: &Path, counts: bool, mut fetch: impl FnMut(&str) -> Fetched) -> usize {
     let home = home_dir(root);
     let Ok(text) = std::fs::read_to_string(home.join(FAVOURITES)) else {
         return 0;
@@ -380,21 +456,39 @@ pub fn shelve_favourites(root: &Path, mut fetch: impl FnMut(&str) -> Fetched) ->
     let favourites = parse_favourites(&text);
     let record = root.join(SHELVED);
     let mut shelved = read_shelved(&record);
-    // Lines none of which read as a favourite are a list slot does not
-    // understand, not an empty one: nothing comes off for that.
-    let understood = !favourites.is_empty() || text.lines().all(|l| l.trim().is_empty());
-    if understood {
-        let before = shelved.len();
-        shelved.retain(|s| {
-            let kept = favourites.iter().any(|f| f.id == s.id);
-            if !kept {
-                take_off_shelf(root, &home, s);
-            }
-            kept
-        });
-        if shelved.len() != before {
-            write_shelved(root, &record, &shelved);
+    let whole = counts && whole_list(&text, &favourites);
+    let mut changed = false;
+    shelved.retain_mut(|s| {
+        let listed = favourites.iter().find(|f| f.id == s.id);
+        if let (Some(fav), Ours::Unknown) = (listed, &s.ours) {
+            s.ours = shelved_before(root, &home, fav);
+            changed = true;
         }
+        match (listed, whole, s.missed) {
+            (Some(_), _, missed) => {
+                s.missed = false;
+                changed |= missed;
+                true
+            }
+            // A list slot cannot trust says nothing of what is gone.
+            (None, false, _) => true,
+            (None, true, false) => {
+                s.missed = true;
+                if s.ours == Ours::Unknown {
+                    s.ours = Ours::Nothing;
+                }
+                changed = true;
+                true
+            }
+            (None, true, true) => {
+                take_off_shelf(root, s);
+                changed = true;
+                false
+            }
+        }
+    });
+    if changed {
+        write_shelved(root, &record, &shelved);
     }
     let mut offline = false;
     let mut added = 0;
@@ -422,26 +516,49 @@ pub fn shelve_favourites(root: &Path, mut fetch: impl FnMut(&str) -> Fetched) ->
             continue;
         }
         let dir = carts_dir(root);
-        let name = shelf_name(&fav.title, &fav.id);
-        let cart = [name.clone(), format!("{name} ({})", fav.id)]
-            .into_iter()
-            .map(|n| dir.join(format!("{n}.p8.png")))
-            .find(|p| !p.exists() || std::fs::read(p).is_ok_and(|b| b == bytes));
-        let Some(cart) = cart else {
-            eprintln!("slot: pico8: no free name for {}", fav.id);
-            continue;
+        let found = shelf_files(&fav).into_iter().find_map(|name| {
+            let cart = dir.join(&name);
+            match std::fs::read(&cart) {
+                Ok(b) if b == bytes => Some((cart, None)),
+                Ok(_) => None,
+                Err(_) if cart.exists() => None,
+                Err(_) => Some((cart, Some(name))),
+            }
+        });
+        let ours = match found {
+            None => {
+                eprintln!("slot: pico8: no free name for {}", fav.id);
+                continue;
+            }
+            // The owner put this very cart there: it stays theirs.
+            Some((cart, None)) => {
+                eprintln!(
+                    "slot: pico8: favourite {} is on the shelf already as {}",
+                    fav.id,
+                    cart.display()
+                );
+                Ours::Nothing
+            }
+            Some((cart, Some(name))) => {
+                let _ = std::fs::create_dir_all(&dir);
+                if let Err(e) = slot_store::atomic_write(&cart, &bytes) {
+                    eprintln!("slot: pico8: {}: {e}", cart.display());
+                    continue;
+                }
+                eprintln!(
+                    "slot: pico8: favourite {} on the shelf as {}",
+                    fav.id,
+                    cart.display()
+                );
+                added += 1;
+                Ours::File(name)
+            }
         };
-        let _ = std::fs::create_dir_all(&dir);
-        if let Err(e) = slot_store::atomic_write(&cart, &bytes) {
-            eprintln!("slot: pico8: {}: {e}", cart.display());
-            continue;
-        }
-        eprintln!("slot: pico8: favourite {} on the shelf as {}", fav.id, cart.display());
         shelved.push(Shelved {
             id: fav.id,
-            file: cart.file_name().map(|n| n.to_string_lossy().into_owned()),
+            ours,
+            missed: false,
         });
-        added += 1;
         write_shelved(root, &record, &shelved);
     }
     added

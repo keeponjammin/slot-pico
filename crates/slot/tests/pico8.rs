@@ -1242,8 +1242,11 @@ fn a_cart_unfavourited_in_splore_comes_off_the_shelf() {
     assert!(dir.join("Kalikan.p8.png").is_file());
     assert!(label.is_file());
 
-    // Kalikan is unfavourited; the buns stay.
+    // Kalikan is unfavourited; the buns stay. One list without it might be
+    // one cut short: it comes off once a second is without it too.
     favourites(d.path(), &FAVOURITES.lines().skip(1).collect::<Vec<_>>().join("\n"));
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(dir.join("Kalikan.p8.png").is_file(), "came off after one list");
     pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
     assert!(!dir.join("Kalikan.p8.png").exists(), "the unfavourited cart stayed");
     assert!(!label.exists(), "its label stayed");
@@ -1261,28 +1264,142 @@ fn a_cart_unfavourited_in_splore_comes_off_the_shelf() {
     assert!(dir.join("Kalikan.p8.png").is_file(), "a favourite again stayed off");
 }
 
+const BACKROOMS: &str = "|pico_backrooms-1 |pico_backrooms |0 |a | |pico_backrooms\n";
+const OTHER: &str = "|other-0 |other |0 |a | |other\n";
+
+fn shelved(root: &Path) -> String {
+    std::fs::read_to_string(root.join("Config/pico8_favourites.txt")).unwrap_or_default()
+}
+
+fn record(root: &Path, text: &str) {
+    std::fs::create_dir_all(root.join("Config")).unwrap();
+    std::fs::write(root.join("Config/pico8_favourites.txt"), text).unwrap();
+}
+
 #[test]
 fn a_favourite_shelved_before_slot_kept_its_file_still_comes_off() {
     let d = TempDir::new().unwrap();
     let cart = png(160, 205, |_, _| [0xff, 0, 0x4d, 0xff]);
     bbs_cart(d.path(), "carts", "pico_backrooms-1", &cart);
+    bbs_cart(d.path(), "carts", "other-0", b"\x89PNG\r\n\x1a\nother");
     write_cart(d.path(), "Pico_backrooms.p8.png", &cart);
+    // The owner's own copy, byte for byte, under a name of theirs.
+    write_cart(d.path(), "Backrooms.p8.png", &cart);
     write_cart(d.path(), "Other.p8.png", b"\x89PNG\r\n\x1a\nother");
-    std::fs::create_dir_all(d.path().join("Config")).unwrap();
-    std::fs::write(
-        d.path().join("Config/pico8_favourites.txt"),
-        "pico_backrooms-1\n",
-    )
-    .unwrap();
-    favourites(d.path(), "");
+    record(d.path(), "pico_backrooms-1\nother-0\n");
+    // At boot, while it is still a favourite, the cart slot wrote is found
+    // under the name slot gave it.
+    favourites(d.path(), &format!("{BACKROOMS}{OTHER}"));
+    pico8::stock_shelf(d.path());
+    assert_eq!(
+        shelved(d.path()),
+        "pico_backrooms-1\tPico_backrooms.p8.png\nother-0\tOther.p8.png\n"
+    );
+    favourites(d.path(), OTHER);
+    pico8::shelve_favourites(d.path(), |_| panic!("asked the BBS"));
     pico8::shelve_favourites(d.path(), |_| panic!("asked the BBS"));
     let dir = pico8::carts_dir(d.path());
     assert!(!dir.join("Pico_backrooms.p8.png").exists());
+    assert!(dir.join("Backrooms.p8.png").is_file(), "the owner's copy went");
     assert!(dir.join("Other.p8.png").is_file());
-    assert_eq!(
-        std::fs::read_to_string(d.path().join("Config/pico8_favourites.txt")).unwrap(),
-        ""
+    assert_eq!(shelved(d.path()), "other-0\tOther.p8.png\n");
+}
+
+#[test]
+fn a_favourite_shelved_before_slot_kept_its_file_leaves_a_copy_by_another_name() {
+    let d = TempDir::new().unwrap();
+    let cart = png(160, 205, |_, _| [0xff, 0, 0x4d, 0xff]);
+    bbs_cart(d.path(), "carts", "pico_backrooms-1", &cart);
+    bbs_cart(d.path(), "carts", "other-0", b"\x89PNG\r\n\x1a\nother");
+    write_cart(d.path(), "Backrooms.p8.png", &cart);
+    record(d.path(), "pico_backrooms-1\n");
+    favourites(d.path(), &format!("{BACKROOMS}{OTHER}"));
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    favourites(d.path(), OTHER);
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(
+        pico8::carts_dir(d.path()).join("Backrooms.p8.png").is_file(),
+        "a copy slot never named was taken for slot's"
     );
+}
+
+#[test]
+fn an_empty_or_cut_short_favourites_list_takes_nothing_off() {
+    let d = TempDir::new().unwrap();
+    let cart = png(160, 205, |_, _| [0xff, 0, 0x4d, 0xff]);
+    bbs_cart(d.path(), "carts", "kalikan_menu-6", &cart);
+    bbs_cart(d.path(), "5", "56576", &cart);
+    favourites(d.path(), FAVOURITES);
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    let dir = pico8::carts_dir(d.path());
+    let kalikan = dir.join("Kalikan.p8.png");
+    let buns = dir.join("Mai-chan's Sweet Buns.p8.png");
+    assert!(kalikan.is_file() && buns.is_file());
+    // PICO-8 killed as it wrote the list: nothing of it, or a line cut off
+    // before its id was whole.
+    let cut = &FAVOURITES[..FAVOURITES.find("|56576").unwrap() + 4];
+    for text in ["", "\n", cut, cut, "", ""] {
+        favourites(d.path(), text);
+        pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+        assert!(kalikan.is_file() && buns.is_file(), "{text:?} took a cart off");
+    }
+    assert!(!shelved(d.path()).contains("missed"));
+}
+
+#[test]
+fn a_favourite_comes_off_after_two_lists_from_splore_in_a_row() {
+    let d = TempDir::new().unwrap();
+    let cart = png(160, 205, |_, _| [0xff, 0, 0x4d, 0xff]);
+    bbs_cart(d.path(), "carts", "pico_backrooms-1", &cart);
+    bbs_cart(d.path(), "carts", "other-0", b"\x89PNG\r\n\x1a\nother");
+    favourites(d.path(), &format!("{BACKROOMS}{OTHER}"));
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    let backrooms = pico8::carts_dir(d.path()).join("Pico_backrooms.p8.png");
+    assert!(backrooms.is_file());
+
+    // Missed once, then back: the count starts again.
+    favourites(d.path(), OTHER);
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(shelved(d.path()).contains("pico_backrooms-1\tPico_backrooms.p8.png\tmissed\n"));
+    favourites(d.path(), &format!("{BACKROOMS}{OTHER}"));
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(!shelved(d.path()).contains("missed"));
+    favourites(d.path(), OTHER);
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(backrooms.is_file(), "came off after one list");
+
+    // The list read at boot, or left by a PICO-8 that was killed, does not
+    // count: it may be the same one, or one cut short.
+    pico8::stock_shelf(d.path());
+    pico8::shelve_new_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(backrooms.is_file(), "a list that does not count took it off");
+    pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert!(!backrooms.exists(), "two lists without it left it on");
+}
+
+#[test]
+fn a_cart_the_owner_has_already_stays_theirs() {
+    let d = TempDir::new().unwrap();
+    let cart = png(160, 205, |_, _| [0xff, 0, 0x4d, 0xff]);
+    bbs_cart(d.path(), "carts", "pico_backrooms-1", &cart);
+    bbs_cart(d.path(), "carts", "other-0", b"\x89PNG\r\n\x1a\nother");
+    // Copied in by hand under the very name slot would give it.
+    write_cart(d.path(), "Pico_backrooms.p8.png", &cart);
+    favourites(d.path(), &format!("{BACKROOMS}{OTHER}"));
+    let added = pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    assert_eq!(added, 1, "only Other went on");
+    assert_eq!(
+        shelved(d.path()),
+        "pico_backrooms-1\t\nother-0\tOther.p8.png\n"
+    );
+    favourites(d.path(), OTHER);
+    for _ in 0..3 {
+        pico8::shelve_favourites(d.path(), |_| pico8::Fetched::Missing);
+    }
+    let dir = pico8::carts_dir(d.path());
+    assert!(dir.join("Pico_backrooms.p8.png").is_file(), "the owner's cart went");
+    assert!(!dir.join("Pico_backrooms (pico_backrooms-1).p8.png").exists());
 }
 
 #[test]
