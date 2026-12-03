@@ -186,6 +186,24 @@ fn the_shared_file_is_laid_out_as_the_shim_reads_it() {
 
 #[cfg(unix)]
 #[test]
+fn a_link_left_where_the_shared_file_goes_is_not_followed() {
+    use slot::pico8_hud::{layout, Shared};
+    let d = tempfile::TempDir::new().unwrap();
+    let precious = d.path().join("precious");
+    std::fs::write(&precious, b"keep").unwrap();
+    let path = d.path().join("hud");
+    std::os::unix::fs::symlink(&precious, &path).unwrap();
+    let shared = Shared::create(&path).unwrap();
+    assert_eq!(std::fs::read(&precious).unwrap(), b"keep");
+    let meta = std::fs::symlink_metadata(&path).unwrap();
+    assert!(meta.is_file(), "the link is now the shared file");
+    assert_eq!(meta.len(), layout::LEN as u64);
+    drop(shared);
+    assert_eq!(std::fs::read(&precious).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
 fn the_shim_hands_slot_pico8s_screen_and_where_it_goes() {
     use std::io::{Seek, SeekFrom, Write};
 
