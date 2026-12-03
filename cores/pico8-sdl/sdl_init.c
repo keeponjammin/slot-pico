@@ -425,6 +425,7 @@ static struct {
 	struct {
 		long frame;
 		uint32_t *pixels;  /* what was written into that frame's buffer */
+		int rows;          /* how many of the region's rows it knows */
 	} history[HISTORY];
 	long frame;
 } ov;
@@ -439,7 +440,8 @@ static GLuint shader(GLenum kind, const char *src)
 	return ok ? s : 0;
 }
 
-static int set_up(int w, int rows)
+/* The overlay's program and texture, in SDL's GL context. */
+static int set_up(void)
 {
 	static const char *vs =
 		"attribute vec2 pos;\n"
@@ -472,16 +474,57 @@ static int set_up(int w, int rows)
 		return 0;
 	ov.sampler = gl.GetUniformLocation(ov.program, "tex");
 	gl.GenTextures(1, &ov.texture);
-	size_t n = (size_t)w * rows;
-	ov.clean = calloc(n, 4);
-	ov.seen = calloc(n, 4);
-	ov.out = calloc(n, 4);
-	for (int i = 0; i < HISTORY; i++) {
-		ov.history[i].pixels = calloc(n, 4);
-		ov.history[i].frame = -1;
+	return 1;
+}
+
+#define REGION_BUFFERS (3 + HISTORY)
+
+static uint32_t **region_buffer(int i)
+{
+	switch (i) {
+	case 0:
+		return &ov.clean;
+	case 1:
+		return &ov.seen;
+	case 2:
+		return &ov.out;
+	default:
+		return &ov.history[i - 3].pixels;
 	}
-	if (!ov.clean || !ov.seen || !ov.out || !ov.history[HISTORY - 1].pixels)
-		return 0;
+}
+
+/* Makes the region the top `rows` rows of a window `w` pixels wide. When
+ * only `rows` grows (a taller strip), what is known of the rows it had is
+ * kept: they are the top of the window, so the end of buffers that run
+ * bottom up, and each frame in `history` still knows only those. A window
+ * of another width starts afresh. Returns 0, with the region as it was,
+ * when there is not the memory for it. */
+static int size_region(int w, int rows)
+{
+	size_t n = (size_t)w * rows;
+	uint32_t *b[REGION_BUFFERS];
+	for (int i = 0; i < REGION_BUFFERS; i++) {
+		b[i] = calloc(n, 4);
+		if (!b[i]) {
+			while (i--)
+				free(b[i]);
+			return 0;
+		}
+	}
+	int keep = w == ov.w && rows >= ov.rows && ov.clean;
+	size_t was = (size_t)ov.w * ov.rows, at = n - was;
+	for (int i = 0; i < REGION_BUFFERS; i++) {
+		uint32_t **p = region_buffer(i);
+		if (keep)
+			memcpy(b[i] + at, *p, was * 4);
+		free(*p);
+		*p = b[i];
+	}
+	if (!keep) {
+		ov.have_clean = 0;
+		for (int i = 0; i < HISTORY; i++)
+			ov.history[i].frame = -1;
+	}
 	ov.w = w;
 	ov.rows = rows;
 	return 1;
@@ -664,17 +707,26 @@ static void overlay(void *renderer)
 	if (hud->shown)
 		take_strip();
 	int rows = ov.strip_h > 0 ? ov.strip_h * win_w / (ov.strip_w > 0 ? ov.strip_w : win_w) : 0;
+	if (rows > win_h)
+		rows = win_h;
 	if (!ov.ready) {
 		if (!hud->shown || rows <= 0)
 			return;
-		if (!set_up(win_w, rows)) {
+		if (!set_up()) {
 			ov.failed = 1;
 			fprintf(stderr, "slot: pico8: hud: could not set up GL, no HUD\n");
 			return;
 		}
 		ov.ready = 1;
 	}
-	if (win_w != ov.w || rows > ov.rows)
+	/* A strip taller than any before, or a window of another width, needs
+	 * a region to match; without one the HUD would stop for good. */
+	if (rows > 0 && (win_w != ov.w || rows > ov.rows || ov.rows > win_h) && !size_region(win_w, rows)) {
+		ov.failed = 1;
+		fprintf(stderr, "slot: pico8: hud: no memory for a %dx%d region, no HUD\n", win_w, rows);
+		return;
+	}
+	if (ov.rows <= 0)
 		return;
 	int age = buffer_age();
 	struct saved_gl s;
@@ -692,16 +744,22 @@ static void overlay(void *renderer)
 	size_t n = (size_t)ov.w * ov.rows;
 	long then = ov.frame - age;
 	uint32_t *wrote = NULL;
+	int wrote_rows = 0;
 	for (int i = 0; i < HISTORY; i++)
-		if (ov.history[i].frame == then && then >= 0)
+		if (ov.history[i].frame == then && then >= 0) {
 			wrote = ov.history[i].pixels;
+			wrote_rows = ov.history[i].rows;
+		}
 	if (!ov.have_clean || !wrote) {
 		/* Nothing of ours is in this buffer: it is all PICO-8's. */
 		memcpy(ov.clean, ov.seen, n * 4);
 		ov.have_clean = 1;
 	} else {
-		/* What differs from what was written there is what PICO-8 drew. */
-		for (size_t i = 0; i < n; i++)
+		/* What differs from what was written there is what PICO-8 drew.
+		 * Rows the region has grown by since were never ours there. */
+		size_t fresh = (size_t)(ov.rows - wrote_rows) * ov.w;
+		memcpy(ov.clean, ov.seen, fresh * 4);
+		for (size_t i = fresh; i < n; i++)
 			if (RGB(ov.seen[i]) != RGB(wrote[i]))
 				ov.clean[i] = ov.seen[i];
 	}
@@ -714,6 +772,7 @@ static void overlay(void *renderer)
 	}
 	draw_region(win_h);
 	ov.history[ov.frame % HISTORY].frame = ov.frame;
+	ov.history[ov.frame % HISTORY].rows = ov.rows;
 	memcpy(ov.history[ov.frame % HISTORY].pixels, ov.out, n * 4);
 	if (ov.restoring <= 0) {
 		ov.have_clean = 0;
