@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [1.16.0.14]
+
+- PICO-8 games that run at 30 frames a second, as most older ones do, no longer miss quick taps on fake-08. About every other short press of O or X used to go unnoticed, and a quick tap on START never opened the pause menu; you had to hold it. Every tap counts now.
+
 ## [1.16.0.13]
 
 - A new Circuit shader for PICO-8, on fake-08 and on your own PICO-8 alike. It is the look of [Short Circuit](https://store.steampowered.com/app/5533510/), the PICO-8 game by l'indecis, who kindly let slot use it: a thin soft line between the rows, a warm, reddish halo around everything bright, a short afterglow behind whatever moves, punchy colours and a faint glare at the top left of the glass. Sprites a game flickers on and off hold steadier under the afterglow. Pick it under Settings → Screen → PICO-8 → Shader, or from the menu while you play.
