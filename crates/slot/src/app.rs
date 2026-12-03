@@ -2,6 +2,7 @@
 mod faces;
 mod fork;
 mod hand_off;
+mod pico8_rows;
 mod ports_fetch;
 
 pub use hand_off::HAND_OFF_AT;
@@ -2726,8 +2727,7 @@ impl App {
 
     pub fn in_game_hidden(&self) -> Vec<QuickRow> {
         let no_bezel = self.playing_platform().hardware() == Platform::Gba && !self.framed_panel();
-        // The default PICO-8 core is for carts yet to go in, so it waits for the shelf's settings.
-        let mut hidden = vec![QuickRow::Pico8Core];
+        let mut hidden = Vec::new();
         if !self.palette_live {
             hidden.push(QuickRow::Palette);
         }
@@ -2745,16 +2745,6 @@ impl App {
         }
         if self.single_cart() {
             hidden.push(QuickRow::ExitGame);
-        }
-        if self.playing_platform() == Platform::Pico8 {
-            hidden.extend([
-                QuickRow::Bezel,
-                QuickRow::Overlay,
-                QuickRow::Rewind,
-                QuickRow::ColourCorrection,
-                QuickRow::Blending,
-                QuickRow::GameSelect,
-            ]);
         }
         if self.playing_platform().hardware() != Platform::Gba {
             hidden.extend([QuickRow::GameL, QuickRow::GameR]);
@@ -2793,6 +2783,7 @@ impl App {
         if !matches!(offer, Some(PendingUndo::Reset { .. })) || !self.may_load_state() {
             hidden.push(QuickRow::UndoReset);
         }
+        self.hide_pico8_rows_in_game(&mut hidden);
         hidden
     }
 
@@ -2895,6 +2886,9 @@ impl App {
     }
 
     pub fn quick_value(&self, row: QuickRow) -> Option<QuickValue> {
+        if self.no_own_row(row) {
+            return None;
+        }
         match row {
             QuickRow::Shader
             | QuickRow::ColourCorrection
@@ -2902,12 +2896,7 @@ impl App {
             | QuickRow::PlayBlueLight
             | QuickRow::PlaySaturation
             | QuickRow::PlayContrast
-            | QuickRow::Scale => match self.playing_row(row) {
-                // A system without its own version of the row, like PICO-8 and colour
-                // correction, has no value for it.
-                same if same == row => None,
-                own => self.quick_value(own),
-            },
+            | QuickRow::Scale => self.quick_value(self.playing_row(row)),
             QuickRow::Stretch => match self.playing_row(row) {
                 QuickRow::Stretch => None,
                 row => self.quick_value(row),
@@ -2947,19 +2936,11 @@ impl App {
             QuickRow::GbaShader => Some(shader_value(self.gba_shader())),
             QuickRow::GbShader => Some(shader_value(self.state.shader_gb)),
             QuickRow::GbcShader => Some(shader_value(self.state.shader_gbc)),
-            QuickRow::Pico8Shader => {
-                Some(shader_value(self.state.shader_pico8))
-            }
-            QuickRow::Pico8Scale => Some(scale_value(self.resolved_scale(Platform::Pico8))),
             QuickRow::Rumble => Some(QuickValue::flag(self.state.rumble)),
             QuickRow::LeftStick => Some(QuickValue::flag(self.state.left_stick_dpad)),
             QuickRow::ResumeInsert => Some(QuickValue::flag(self.state.resume_insert)),
             QuickRow::ResumePowerOn => Some(QuickValue::flag(self.state.resume_power_on)),
             QuickRow::Rewind => Some(QuickValue::flag(self.state.rewind)),
-            QuickRow::Pico8Core => Some(match self.state.pico8_core {
-                Core::Pico8 => QuickValue::Pico8,
-                _ => QuickValue::Fake08,
-            }),
             QuickRow::Recents => Some(if self.state.show_recents {
                 QuickValue::Show
             } else {
@@ -3040,7 +3021,6 @@ impl App {
             | QuickRow::ScreenGba
             | QuickRow::ScreenGbc
             | QuickRow::ScreenGb
-            | QuickRow::ScreenPico8
             | QuickRow::GbBezel
             | QuickRow::GbcBezel
             | QuickRow::GbaOverlay
@@ -3096,6 +3076,10 @@ impl App {
             | QuickRow::ControlsInGame => None,
             #[cfg(feature = "nds")]
             QuickRow::FetchBoxArt => None,
+            QuickRow::Pico8Shader
+            | QuickRow::Pico8Scale
+            | QuickRow::Pico8Core
+            | QuickRow::ScreenPico8 => self.pico8_quick_value(row),
         }
     }
 
@@ -3846,10 +3830,6 @@ impl App {
         if !self.framed_panel() {
             hidden.push(QuickRow::GbaBezel);
         }
-        // Without PICO-8 carts on the card, slot's settings stay as they are without PICO-8.
-        if !self.carts().any(|c| c.platform == Platform::Pico8) {
-            hidden.extend([QuickRow::ScreenPico8, QuickRow::Pico8Core]);
-        }
         for (row, platform) in [
             (QuickRow::GbaOverlay, Platform::Gba),
             (QuickRow::GbOverlay, Platform::Gb),
@@ -3863,7 +3843,6 @@ impl App {
             (QuickRow::GbaScale, Platform::Gba),
             (QuickRow::GbScale, Platform::Gb),
             (QuickRow::GbcScale, Platform::Gbc),
-            (QuickRow::Pico8Scale, Platform::Pico8),
         ] {
             if self.scale_choices(platform).len() < 2 {
                 hidden.push(row);
@@ -3899,6 +3878,7 @@ impl App {
         if self.romm.protocol == crate::romm::Protocol::Http {
             hidden.push(QuickRow::RommSelfSigned);
         }
+        self.hide_pico8_rows(&mut hidden);
         hidden
     }
 
@@ -6676,6 +6656,7 @@ impl App {
                 self.romm_jobs.ask(RommJob::Disconnect(self.romm.clone()));
             }
             QuickRow::RommStatus | QuickRow::RommPairedServer => {}
+            QuickRow::Pico8Core | QuickRow::Pico8Shader | QuickRow::Pico8Scale => {}
             QuickRow::Screen
             | QuickRow::ScreenGeneral
             | QuickRow::Game
@@ -6709,7 +6690,6 @@ impl App {
             | QuickRow::ResumeInsert
             | QuickRow::ResumePowerOn
             | QuickRow::Rewind
-            | QuickRow::Pico8Core
             | QuickRow::FastForward
             | QuickRow::FastForwardSound
             | QuickRow::GbaColourCorrection
@@ -6718,7 +6698,6 @@ impl App {
             | QuickRow::GbaShader
             | QuickRow::GbShader
             | QuickRow::GbcShader
-            | QuickRow::Pico8Shader
             | QuickRow::GbPalette
             | QuickRow::Rumble
             | QuickRow::LeftStick
@@ -6755,7 +6734,6 @@ impl App {
             | QuickRow::GbaScale
             | QuickRow::GbScale
             | QuickRow::GbcScale
-            | QuickRow::Pico8Scale
             | QuickRow::GbStretch
             | QuickRow::GbcStretch
             | QuickRow::GbaBlending
@@ -6843,6 +6821,9 @@ impl App {
             return;
         }
         let row = self.playing_row(row);
+        if self.change_pico8_setting(row, right) {
+            return;
+        }
         if let QuickRow::Saturation | QuickRow::Contrast = row {
             let (level, max) = match row {
                 QuickRow::Saturation => (&mut self.state.saturation, SATURATION_MAX),
@@ -6878,13 +6859,10 @@ impl App {
             self.persist();
             return;
         }
-        if let QuickRow::GbaScale | QuickRow::GbScale | QuickRow::GbcScale | QuickRow::Pico8Scale =
-            row
-        {
+        if let QuickRow::GbaScale | QuickRow::GbScale | QuickRow::GbcScale = row {
             let platform = match row {
                 QuickRow::GbaScale => Platform::Gba,
                 QuickRow::GbScale => Platform::Gb,
-                QuickRow::Pico8Scale => Platform::Pico8,
                 _ => Platform::Gbc,
             };
             self.cycle_scale(platform, right);
@@ -6949,21 +6927,6 @@ impl App {
             self.persist();
             return;
         }
-        if row == QuickRow::Pico8Core {
-            let to = match self.state.pico8_core {
-                Core::Pico8 => Core::Fake08,
-                _ => Core::Pico8,
-            };
-            // The owner's own PICO-8 can only be the default while it is on the card.
-            let owned = self.root.as_deref().is_some_and(crate::pico8::installed);
-            if to == Core::Pico8 && !owned {
-                self.refuse();
-                return;
-            }
-            self.state.pico8_core = to;
-            self.persist();
-            return;
-        }
         if row == QuickRow::LidOff {
             let n = LID_OFF_MIN.len();
             let at = LID_OFF_MIN
@@ -7024,13 +6987,6 @@ impl App {
                 }
                 s.shader_gbc = to;
             }
-            QuickRow::Pico8Shader => {
-                let to = s.shader_pico8.step(&Shader::PICO8, right);
-                if to == s.shader_pico8 {
-                    return;
-                }
-                s.shader_pico8 = to;
-            }
             QuickRow::Rumble => s.rumble = !s.rumble,
             QuickRow::LeftStick => s.left_stick_dpad = !s.left_stick_dpad,
             QuickRow::ResumeInsert => s.resume_insert = !s.resume_insert,
@@ -7084,8 +7040,6 @@ impl App {
             | QuickRow::GbPalette
             | QuickRow::ScreenGba
             | QuickRow::ScreenGbc
-            | QuickRow::ScreenPico8
-            | QuickRow::Pico8Core
             | QuickRow::ScreenGb
             | QuickRow::GbBezel
             | QuickRow::GbcBezel
@@ -7097,7 +7051,6 @@ impl App {
             | QuickRow::GbaScale
             | QuickRow::GbScale
             | QuickRow::GbcScale
-            | QuickRow::Pico8Scale
             | QuickRow::GbStretch
             | QuickRow::GbcStretch
             | QuickRow::Blending
@@ -7169,6 +7122,10 @@ impl App {
             | QuickRow::Server => return,
             #[cfg(feature = "nds")]
             QuickRow::FetchBoxArt => return,
+            QuickRow::ScreenPico8
+            | QuickRow::Pico8Core
+            | QuickRow::Pico8Scale
+            | QuickRow::Pico8Shader => return,
         }
         self.persist();
     }
