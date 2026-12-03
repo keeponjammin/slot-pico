@@ -125,12 +125,6 @@ impl Session {
         self.sink.close();
     }
 
-    /// Closes slot's sound without waiting for the device to be let go.
-    pub fn close_audio_soon(&mut self) {
-        self.sink.close_soon();
-    }
-
-    /// Opens slot's sound again after it was closed for another program.
     pub fn reopen_audio(&mut self) {
         if let Err(e) = self.sink.open(crate::audio::OUTPUT_HZ) {
             eprintln!("slot: audio: {e}");
@@ -778,4 +772,13 @@ pub(crate) fn trace() -> bool {
 
 fn launch(step: &str) {
     eprintln!("slot: launch: {step} at {:.1} ms", crate::boot_time::ms());
+}
+
+// The fork's own, apart from upstream's `impl Session` above.
+impl Session {
+    /// Closes slot's sound without waiting for the device to be let go, as another program,
+    /// like the owner's PICO-8, takes it over. `reopen_audio` opens it again.
+    pub fn close_audio_soon(&mut self) {
+        self.sink.close_soon();
+    }
 }
