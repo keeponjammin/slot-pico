@@ -928,6 +928,8 @@ fn a_ports_message_comes_through_mod_slot_and_goes_again() {
         ports::read_message(&message).as_deref(),
         Some("Game files not found. See README.md for installation instructions.")
     );
+    // Written beside it and moved over it, so never seen half written.
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2, "nothing left beside it");
     run("pm_platform_helper ./game");
     assert_eq!(ports::read_message(&message), None, "the game starting closes it");
     run("pm_message 'Patching' && pm_message_close");
