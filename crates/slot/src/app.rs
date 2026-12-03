@@ -1,3 +1,9 @@
+// What PICO-8 and ports add to the app, kept in files of their own.
+mod hand_off;
+
+pub use hand_off::HAND_OFF_AT;
+use hand_off::{boot_screen_of, FIRST_STEP_S, OUTSIDE_HOLD_S};
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -73,32 +79,12 @@ const DS_INSERT_FLY_S: f32 = 1.8;
 const DS_PART_S: f32 = 0.3;
 const DS_EJECT_FLY_S: f32 = 1.8;
 const DS_CLICK_GAP_S: f32 = 0.53;
-/// The longest first step a cart takes into the slot: one frame.
-const FIRST_STEP_S: f32 = 1.0 / 60.0;
-/// How long a cart wholly in the slot waits before the screen comes on.
-const SHORT_HOLD_S: f32 = 0.06;
 
 pub const POWER_ON_S: f32 = 0.22;
 
 pub(crate) const POWER_OFF_S: f32 = 0.16;
 
-/// When slot hands a program of its own the device, a port or the owner's
-/// PICO-8: once the cart is seated and its screen has powered on, as a
-/// game's does, onto the game's boot screen (see `boot_screen`), which then
-/// sharpens and is seen whole. It stays on screen while the program starts.
-pub const HAND_OFF_AT: f32 = INSERT_S + POWER_ON_S + BOOT_SHARPEN_S + BOOT_HOLD_S;
-/// The boot screen shows first as a game frame, which the power-on lights,
-/// then whole, over this long.
-const BOOT_SHARPEN_S: f32 = 0.15;
-const BOOT_HOLD_S: f32 = 0.05;
-
 const FOOTER_SLIDE_S: f32 = POWER_ON_S;
-
-/// How long before the eject a cart given back by a program still quitting
-/// waits in the slot once it has quit: slot's sound device takes a fifth of
-/// a second to open again after that program lets it go, and the eject's
-/// click would be lost before.
-const OUTSIDE_HOLD_S: f32 = 0.3;
 const GIFT_REACH: i32 = 4;
 
 const BLANK_WARM_S: f32 = 1.5;
@@ -1000,32 +986,6 @@ pub struct FaceWant {
     pub on_screen: bool,
 }
 
-/// The boot screen of `cart`, which slot hands to a program of its own, on a
-/// `w` by `h` screen: a port's screenshot and name, or a PICO-8 cart's label,
-/// pixels kept square, and its name.
-fn boot_screen_of(cart: &Cart, w: u32, h: u32) -> crate::boot_screen::Boot {
-    let (picture, title) = match cart.platform {
-        Platform::Ports => (
-            crate::ports::boot_picture(&cart.rom),
-            crate::ports::title(&cart.rom),
-        ),
-        _ => (
-            cart.label
-                .as_deref()
-                .and_then(slot_ui::decode_png)
-                .map(|(rgba, w, h)| crate::boot_screen::Picture {
-                    rgba,
-                    w,
-                    h,
-                    pixel_art: true,
-                }),
-            None,
-        ),
-    };
-    let title = title.unwrap_or_else(|| cart.stem.clone());
-    crate::boot_screen::compose(picture.as_ref(), &title, w, h)
-}
-
 fn retain_headers(carts: &[Cart]) {
     let roms: Vec<std::path::PathBuf> = carts.iter().map(|c| c.rom.clone()).collect();
     slot_store::header_index::retain(&roms);
@@ -1561,20 +1521,6 @@ impl App {
                 self.name_pending = true;
             }
         }
-    }
-
-    /// slot starts again after a program it handed a cart to quits. That program left the
-    /// screen as slot handed it over, the cart seated in the slot, so slot picks up from
-    /// there and ejects the cart onto the shelf.
-    fn eject_on_return(&mut self, i: usize) {
-        let cart = self.shelf().carts[i].clone();
-        eprintln!("slot: {} came back from {}, ejecting", cart.stem, cart.platform.name());
-        self.seated_platform = Some(cart.platform);
-        self.seated_outside = true;
-        self.phase = Phase::Ejecting {
-            cart: cart.stem,
-            t: -EJECT_HOLD_S,
-        };
     }
 
     fn start_after_a_crash(&mut self, stem: &str) {
@@ -5358,105 +5304,6 @@ impl App {
         self.relaunching
     }
 
-    /// What slot is handing the device to, once the seated cart is held in
-    /// the slot. slot keeps running meanwhile, stopped on that frame.
-    pub fn handing_off(&self) -> Option<&crate::outside::Outside> {
-        self.outside.as_ref()
-    }
-
-    /// Takes what to hand the device to, for the frontend to run.
-    pub fn take_hand_off(&mut self) -> Option<crate::outside::Outside> {
-        self.outside.take()
-    }
-
-    /// Whether the program slot handed the device to is still quitting. The
-    /// cart it gave back stays in the slot until it has, so the eject's click
-    /// is not lost while that program still has the sound device.
-    pub fn set_outside_quitting(&mut self, quitting: bool) {
-        self.outside_quitting = quitting;
-    }
-
-    /// Hands off the old way, for a frontend that cannot run the program
-    /// itself: leaves what to run for the launcher and exits, and the
-    /// launcher starts slot again after, which ejects the cart.
-    pub fn hand_off_by_relaunch(&mut self, outside: &crate::outside::Outside) {
-        let launch = match outside {
-            crate::outside::Outside::Pico8(launch) => launch,
-            // The launcher only knows how to run PICO-8.
-            crate::outside::Outside::Port(script) => {
-                eprintln!("slot: ports: cannot run {} by relaunching", script.display());
-                return self.back_from_outside();
-            }
-        };
-        let written = std::env::var_os(crate::loading_mark::RUN_VAR)
-            .ok_or_else(|| format!("no {} to hand off through", crate::loading_mark::RUN_VAR))
-            .and_then(|run| {
-                crate::pico8::write_next(std::path::Path::new(&run), launch)
-                    .map_err(|e| e.to_string())
-            });
-        match written {
-            Ok(()) => self.relaunching = true,
-            Err(e) => {
-                eprintln!("slot: pico8: {e}");
-                self.back_from_outside();
-            }
-        }
-    }
-
-    /// The program slot handed the device to has given it back, with the
-    /// seated cart on screen as slot left it: pick up the levels it may have
-    /// changed, and eject the cart onto the shelf, as slot does when it
-    /// starts again after one.
-    pub fn back_from_outside(&mut self) {
-        self.outside = None;
-        self.boot = None;
-        self.boot_job = None;
-        // The frame that handed off had just begun to light the screen; the
-        // one on screen is the seated cart before that, as slot left it.
-        self.screen = 0.0;
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let disk = read_slot_state(&root);
-        self.state.volume = disk.volume;
-        self.state.volume_hp = disk.volume_hp;
-        self.state.muted = disk.muted;
-        self.state.muted_hp = disk.muted_hp;
-        self.state.brightness = disk.brightness;
-        self.state.dim = disk.dim;
-        // The blue light shortcut works outside slot too.
-        self.state.blue_light = disk.blue_light;
-        if let Some(power) = &mut self.power {
-            power.set_backlight(self.state.brightness + 1);
-        }
-        let Some(cart) = self.seated_cart().cloned() else {
-            self.phase = Phase::Shelf;
-            return;
-        };
-        // Splore may have put carts favourited there on the shelf, and
-        // PortMaster ports installed there.
-        if crate::pico8::is_splore(&cart.rom) {
-            crate::pico8::write_labels(&root);
-        }
-        if crate::ports::is_portmaster(&cart.rom) {
-            self.port_labels = Some(crate::ports::Labelling::start(&root));
-        }
-        if crate::pico8::is_splore(&cart.rom) || crate::ports::is_portmaster(&cart.rom) {
-            if let Ok(carts) = scan(&root) {
-                self.adopt_rescan(carts);
-            }
-        }
-        match self.shelf().carts.iter().position(|c| c.stem == cart.stem && c.platform == cart.platform) {
-            Some(i) => self.eject_on_return(i),
-            None => {
-                self.phase = Phase::Ejecting {
-                    cart: cart.stem,
-                    t: -EJECT_HOLD_S,
-                }
-            }
-        }
-    }
-
     pub fn restart(&mut self) {
         self.settle_saves();
         self.drop_ble();
@@ -8505,16 +8352,6 @@ impl App {
         }
     }
 
-    /// How fast the seated cart's wait before the screen comes on passes. A
-    /// Game Boy cart stands out of the slot meanwhile; a floppy and a PICO-8
-    /// cart go wholly in, and the screen comes on as soon as they are.
-    fn seated_hold_rate(&self) -> f32 {
-        match self.seated_cart().map(|c| c.platform) {
-            Some(Platform::Ports | Platform::Pico8) => INSERT_HOLD_S / SHORT_HOLD_S,
-            _ => 1.0,
-        }
-    }
-
     fn fly_rates(&self) -> (f32, f32) {
         if self.two_panels && self.ds_seated() {
             return (SEATED_AT / DS_INSERT_FLY_S, EJECT_S / DS_EJECT_FLY_S);
@@ -11293,27 +11130,6 @@ impl App {
         };
     }
 
-    /// Whether playing `cart` hands the device to another program instead of loading a core:
-    /// the Splore card, which only the owner's PICO-8 can open, or a PICO-8 cart whose core
-    /// is set to PICO-8 over fake-08, while that PICO-8 is on the card.
-    fn hands_off(&self, cart: &Cart) -> bool {
-        // A port is always a program of its own.
-        if cart.platform == Platform::Ports {
-            return true;
-        }
-        if cart.platform != Platform::Pico8 {
-            return false;
-        }
-        if crate::pico8::is_splore(&cart.rom) {
-            return true;
-        }
-        self.root.as_ref().is_some_and(|root| {
-            let default = self.default_core(cart.platform);
-            let core = slot_store::core_for_platform(root, &cart.stem, cart.platform, default);
-            crate::pico8::usable(root, core).runs_outside()
-        })
-    }
-
     /// A port was played without the runtime ports need on the card: get it
     /// from the release, over Wi-Fi. Its floppy opens meanwhile, and shows a
     /// drive writing it; once the runtime is in, it closes and goes in. B
@@ -11443,167 +11259,6 @@ impl App {
             }
             self.core_stale = true;
         }
-    }
-
-    /// Whether the cart in the slot is played by handing the device over, not by a core.
-    pub fn seated_outside(&self) -> bool {
-        self.seated_outside && self.seated_cart().is_some()
-    }
-
-    /// Whether a cart slot hands to a program of its own is in the slot with
-    /// the screen still off: the frame that program powers off into when it
-    /// leaves, and slot ejects the cart from.
-    pub fn seated_dark(&self) -> bool {
-        self.seated_outside()
-            && self.screen <= 0.0
-            && matches!(
-                self.phase,
-                Phase::Inserting { t, resumed: false, .. } if (SEATED_AT..INSERT_S).contains(&t)
-            )
-    }
-
-    /// Whether the cart at `at` can be handed to the program it runs in, checked before it is
-    /// inserted so a cart that cannot run is refused on the shelf, not after its animation.
-    fn can_hand_off(&self, at: usize) -> bool {
-        let Some(cart) = self.shelf().carts.get(at) else {
-            return false;
-        };
-        let Some(root) = &self.root else {
-            return false;
-        };
-        if cart.platform == Platform::Ports && !crate::ports::ready_for(root, &cart.rom) {
-            eprintln!(
-                "slot: ports: no runtime in {}, refusing {}",
-                crate::ports::runtime_dir(root).display(),
-                cart.stem
-            );
-            return false;
-        }
-        if cart.platform == Platform::Pico8 && !crate::pico8::installed(root) {
-            eprintln!(
-                "slot: pico8: no PICO-8 in {}, refusing {}",
-                crate::pico8::install_dir(root).display(),
-                cart.stem
-            );
-            return false;
-        }
-        if std::env::var_os(crate::loading_mark::RUN_VAR).is_none() {
-            eprintln!("slot: pico8: no {} to hand off through", crate::loading_mark::RUN_VAR);
-            return false;
-        }
-        true
-    }
-
-    /// A cart that runs outside slot plays the insert like any other: once it is seated and
-    /// held, slot hands the device over, leaving that frame on screen while the program starts.
-    fn hand_off_when_seated(&mut self) {
-        if self.relaunching || self.outside.is_some() {
-            return;
-        }
-        let Phase::Inserting {
-            t, resumed: false, ..
-        } = self.phase
-        else {
-            return;
-        };
-        // The screen powers on first, as a game's does, onto the boot
-        // screen, which then stays while the program starts. It is made
-        // while the cart goes in; one not made by now is waited for here.
-        if t >= HAND_OFF_AT && self.seated_outside {
-            if let Some((id, job)) = self.boot_job.take() {
-                self.boot = job.join().ok().map(|boot| (id, boot));
-            }
-            self.hand_off();
-        }
-    }
-
-    fn poll_boot_screen(&mut self) {
-        if self.boot_job.as_ref().is_some_and(|(_, j)| j.is_finished()) {
-            if let Some((id, job)) = self.boot_job.take() {
-                self.boot = job.join().ok().map(|boot| (id, boot));
-            }
-        }
-    }
-
-    /// The boot screen as a game frame, while the screen powers on onto it:
-    /// what goes on the panel in place of a game's. `None` while it is still
-    /// being made, and the panel powers on dark.
-    pub fn panel_still(&self) -> Option<&[u8]> {
-        if !self.powering_up() || !self.seated_outside {
-            return None;
-        }
-        self.boot.as_ref().map(|(_, b)| b.still.as_slice())
-    }
-
-    /// The boot screen whole, for the frontend to upload once, by its
-    /// number: RGBA, `w` by `h`.
-    pub fn boot_screen(&self) -> Option<(u64, &[u8], u32, u32)> {
-        self.boot
-            .as_ref()
-            .map(|(id, b)| (*id, b.screen.as_slice(), b.w, b.h))
-    }
-
-    /// The texture the frontend put boot screen `id` in.
-    pub fn set_boot_face(&mut self, id: u64, face: TexId) {
-        self.boot_face = Some((id, face));
-    }
-
-    /// The boot screen whole over the powered panel, once it is lit: it
-    /// sharpens out of the game frame the power-on lit.
-    fn draw_boot_screen(&self, out: &mut Vec<Draw>) {
-        let Phase::Inserting { t, .. } = self.phase else {
-            return;
-        };
-        let (Some((id, _)), Some((face_id, tex))) = (&self.boot, self.boot_face) else {
-            return;
-        };
-        if *id != face_id || !self.seated_outside {
-            return;
-        }
-        let alpha = ((t - INSERT_S - POWER_ON_S) / BOOT_SHARPEN_S).clamp(0.0, 1.0);
-        if alpha <= 0.0 {
-            return;
-        }
-        let canvas = self.canvas();
-        out.push(Draw::Tex {
-            x: 0.0,
-            y: 0.0,
-            w: canvas.w,
-            h: canvas.h,
-            tex,
-            alpha,
-        });
-    }
-
-    /// PICO-8 runs as its own program: remember where the shelf was and that
-    /// the cart is in the slot, so slot starting after a crash or a power cut
-    /// ejects it, and leave what to run for the frontend. slot stays up,
-    /// stopped on the seated cart, while PICO-8 has the device.
-    fn hand_off(&mut self) {
-        self.play_held = None;
-        let Some(cart) = self.seated_cart().cloned() else {
-            return;
-        };
-        eprintln!(
-            "slot: handing off {} at {:.1} ms",
-            cart.stem,
-            crate::boot_time::ms()
-        );
-        self.stop_romm();
-        self.remember_shelf();
-        self.state.played(cart.platform, &cart.stem);
-        self.state.cart = Some(cart.stem);
-        self.state.cart_platform = Some(cart.platform);
-        self.persist();
-        // slot stands still while the program runs: hold the radio now, for
-        // PortMaster, rather than once the shelf would have settled.
-        if self.wifi_wanted() {
-            self.hold_wifi();
-        }
-        self.outside = Some(match cart.platform {
-            Platform::Ports => crate::outside::Outside::Port(cart.rom.clone()),
-            _ => crate::outside::Outside::Pico8(crate::pico8::launch_for(&cart.rom)),
-        });
     }
 
     pub fn starting_clean(&self) -> bool {
