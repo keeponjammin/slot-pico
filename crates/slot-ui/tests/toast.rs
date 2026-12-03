@@ -40,9 +40,10 @@ fn the_link_ending_says_who_ended_it() {
 
 #[test]
 fn the_banner_says_what_happened_and_never_what_is_on_screen() {
-    let all = Toast::all();
+    // The fork's own banners come after all of these: fork_menus.rs checks them.
+    let all: Vec<Toast> = Toast::all().into_iter().filter(|t| !t.is_fork()).collect();
     assert_eq!(
-        all[..39],
+        all[..32],
         [
             Toast::StateSaved,
             Toast::StateLoaded,
@@ -64,10 +65,6 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
             Toast::ShaderDot,
             Toast::ShaderSimpletex,
             Toast::ShaderShimmerless,
-            Toast::ShaderCrt,
-            Toast::ShaderTransparent,
-            Toast::ShaderGlass,
-            Toast::ShaderCircuit,
             Toast::CardUnwritable,
             Toast::CardRepair,
             Toast::CardRepairCharge,
@@ -80,22 +77,18 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
             Toast::TintLow,
             Toast::TintMedium,
             Toast::TintHigh,
-            Toast::PortsFetching,
-            Toast::PortsReady,
-            Toast::PortsFetchFailed,
-            Toast::PortsNeedWifi,
         ],
         "a banner was added or dropped: every face is uploaded by its place in this list"
     );
     let palettes = GbColors::all().count();
     assert_eq!(palettes, 49);
     assert_eq!(
-        all[39..39 + palettes],
+        all[32..32 + palettes],
         GbColors::all().map(Toast::Palette).collect::<Vec<_>>()[..],
         "the palette banners do not follow the fixed ones in palette order"
     );
     assert_eq!(
-        all[39 + palettes..],
+        all[32 + palettes..],
         QuickRow::ALL
             .into_iter()
             .filter(|r| r.binds())

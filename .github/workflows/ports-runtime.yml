@@ -35,8 +35,21 @@ jobs:
       - name: Build ports-runtime.zip
         run: CROSS= sh cores/ports-runtime/build.sh ports-runtime.zip
 
+      # Its SHA-256, which slot checks the zip it downloads against.
+      - name: Write ports-runtime.zip.sha256
+        run: sha256sum ports-runtime.zip > ports-runtime.zip.sha256
+
       - uses: actions/upload-artifact@v7
         with:
           name: ports-runtime.zip
-          path: ports-runtime.zip
+          path: |
+            ports-runtime.zip
+            ports-runtime.zip.sha256
+          if-no-files-found: error
+
+      # The source of what is in the zip, which the release publishes with it.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ports-runtime-sources.tar
+          path: ports-runtime-sources.tar
           if-no-files-found: error

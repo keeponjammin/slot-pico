@@ -109,15 +109,26 @@ fi
 
 # slot hands the device to PICO-8 by leaving slot.next and exiting. Run it,
 # then start slot again. Any other exit ends the session as before.
+# Both logs carry on across hand-offs, so one that has grown past LOG_MAX
+# starts again before the next run rather than filling the card.
 NEXT="$RUN/slot.next"
+LOG_MAX="${AGS_LOG_MAX:-1048576}"
+cap() {
+	if [ -f "$1" ] && [ "$(wc -c < "$1")" -gt "$LOG_MAX" ]; then
+		: > "$1"
+		log "$(basename "$1") passed $LOG_MAX bytes, started it again"
+	fi
+}
 rm -f "$NEXT"
 : > "$LOGS/slot.log"
 while :; do
+	cap "$LOGS/slot.log"
 	log "exec $SYS/slot"
 	"$LOADER" "$SYS/slot" >> "$LOGS/slot.log" 2>&1
 	status=$?
 	[ -s "$NEXT" ] || exit "$status"
 	log "hand off to pico-8: $(tr '\n' ' ' < "$NEXT")"
+	cap "$LOGS/pico8.log"
 	"$LOADER" "$SYS/slot" --pico8 >> "$LOGS/pico8.log" 2>&1
 	log "pico-8 exited $?"
 	rm -f "$NEXT"

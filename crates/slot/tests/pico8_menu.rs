@@ -324,3 +324,16 @@ fn pico8s_screen_is_drawn_again_only_where_it_is_on_the_panel() {
     assert_eq!(place_on([0, 0, 0, 480], panel), None);
     assert_eq!(place_on([-480, 0, 480, 480], panel), None);
 }
+
+#[test]
+fn a_place_the_shim_never_meant_is_not_on_the_panel() {
+    let panel = (640, 480);
+    assert_eq!(place_on([10, 0, i32::MAX, 480], panel), None);
+    assert_eq!(place_on([0, 10, 480, i32::MAX], panel), None);
+    assert_eq!(place_on([i32::MIN, 0, i32::MAX, 480], panel), None);
+    assert_eq!(place_on([i32::MIN, i32::MIN, i32::MIN, i32::MIN], panel), None);
+    assert_eq!(
+        place_on([0, 0, 10, 10], (u32::MAX, u32::MAX)),
+        Some([0.0, 0.0, 10.0, 10.0])
+    );
+}

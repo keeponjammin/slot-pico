@@ -51,6 +51,12 @@ pub enum QuickRow {
     GbaBezel,
     ScreenGbc,
     ScreenGb,
+    // The fork's own rows; their lists and pages are in quick_menu_fork.rs.
+    ScreenPico8,
+    Pico8Shader,
+    Pico8Scale,
+    /// The core PICO-8 carts play on when none was picked for the cart itself.
+    Pico8Core,
     General,
     ShelfPrev,
     ShelfNext,
@@ -146,15 +152,14 @@ pub enum QuickRow {
     Overlay,
     BatteryDisplay,
     System,
-    ScreenPico8,
-    Pico8Shader,
-    Pico8Scale,
-    /// The core PICO-8 carts play on when none was picked for the cart itself.
-    Pico8Core,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 139 + cfg!(feature = "nds") as usize] = [
+    /// Every row, each at its own `index`: upstream's, listed below, and the fork's.
+    pub const ALL: [QuickRow; QuickRow::UPSTREAM.len() + QuickRow::FORK.len()] =
+        fork::rows_by_index(&QuickRow::UPSTREAM, &QuickRow::FORK);
+
+    const UPSTREAM: [QuickRow; 135 + cfg!(feature = "nds") as usize] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -292,10 +297,6 @@ impl QuickRow {
         QuickRow::Overlay,
         QuickRow::BatteryDisplay,
         QuickRow::System,
-        QuickRow::ScreenPico8,
-        QuickRow::Pico8Shader,
-        QuickRow::Pico8Scale,
-        QuickRow::Pico8Core,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -416,12 +417,11 @@ impl QuickRow {
         QuickRow::ScSunlightUp,
     ];
 
-    pub const SCREEN: [QuickRow; 5] = [
+    pub const SCREEN: [QuickRow; 4] = [
         QuickRow::ScreenGeneral,
         QuickRow::ScreenGba,
         QuickRow::ScreenGbc,
         QuickRow::ScreenGb,
-        QuickRow::ScreenPico8,
     ];
 
     pub const SCREEN_GENERAL: [QuickRow; 4] = [
@@ -461,11 +461,7 @@ impl QuickRow {
         QuickRow::GbStretch,
     ];
 
-    /// PICO-8's own screen settings: no colour correction, frame blending, bezel or overlay,
-    /// as it has none of the Game Boy's screen to imitate.
-    pub const SCREEN_PICO8: [QuickRow; 2] = [QuickRow::Pico8Shader, QuickRow::Pico8Scale];
-
-    pub const GAME: [QuickRow; 8] = [
+    pub const GAME: [QuickRow; 7] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Rewind,
@@ -473,7 +469,6 @@ impl QuickRow {
         QuickRow::LeftStick,
         QuickRow::ResumeInsert,
         QuickRow::ResumePowerOn,
-        QuickRow::Pico8Core,
     ];
 
     pub const PLAY: [QuickRow; 9] = [
@@ -513,37 +508,15 @@ impl QuickRow {
         self as usize
     }
 
-    /// The rows PICO-8's pad names its own way: its X and O buttons and its pause button, where
-    /// a Game Boy has A, B and Start.
-    pub const PICO8_NAMED: [QuickRow; 5] = [
-        QuickRow::GameA,
-        QuickRow::GameB,
-        QuickRow::GameStart,
-        QuickRow::GameTurboA,
-        QuickRow::GameTurboB,
-    ];
-
-    /// What the row is called on PICO-8's pad, where that differs from its usual name. The
-    /// core's A is PICO-8's X and its B is PICO-8's O.
-    pub fn pico8_label(self) -> Option<&'static str> {
-        match self {
-            QuickRow::GameA => Some("X Button"),
-            QuickRow::GameB => Some("O Button"),
-            QuickRow::GameStart => Some("Pause"),
-            QuickRow::GameTurboA => Some("Turbo X"),
-            QuickRow::GameTurboB => Some("Turbo O"),
-            _ => None,
-        }
-    }
-
     pub fn page(self) -> &'static [QuickRow] {
+        if let Some(page) = self.fork_page() {
+            return page;
+        }
         match self {
             QuickRow::ScreenGeneral
             | QuickRow::ScreenGba
             | QuickRow::ScreenGbc
-            | QuickRow::ScreenGb
-            | QuickRow::ScreenPico8 => &QuickRow::SCREEN,
-            QuickRow::Pico8Shader | QuickRow::Pico8Scale => &QuickRow::SCREEN_PICO8,
+            | QuickRow::ScreenGb => &QuickRow::SCREEN,
             QuickRow::Brightness
             | QuickRow::BlueLight
             | QuickRow::Saturation
@@ -579,8 +552,7 @@ impl QuickRow {
             | QuickRow::Rumble
             | QuickRow::LeftStick
             | QuickRow::ResumeInsert
-            | QuickRow::ResumePowerOn
-            | QuickRow::Pico8Core => &QuickRow::GAME,
+            | QuickRow::ResumePowerOn => &QuickRow::GAME,
             QuickRow::Wallpaper
             | QuickRow::WallpaperTint
             | QuickRow::Theme
@@ -641,13 +613,15 @@ impl QuickRow {
     }
 
     pub fn parent(self) -> Option<QuickRow> {
+        if let Some(parent) = self.fork_parent() {
+            return Some(parent);
+        }
         match self.page()[0] {
             QuickRow::ScreenGeneral => Some(QuickRow::Screen),
             QuickRow::Brightness => Some(QuickRow::ScreenGeneral),
             QuickRow::GbaShader => Some(QuickRow::ScreenGba),
             QuickRow::GbcShader => Some(QuickRow::ScreenGbc),
             QuickRow::GbShader => Some(QuickRow::ScreenGb),
-            QuickRow::Pico8Shader => Some(QuickRow::ScreenPico8),
             QuickRow::FastForward => Some(QuickRow::Game),
             QuickRow::PlayScreen => Some(QuickRow::Settings),
             QuickRow::Shader => Some(QuickRow::PlayScreen),
@@ -675,6 +649,9 @@ impl QuickRow {
     }
 
     pub fn centred(self) -> bool {
+        if self.fork_centred() {
+            return true;
+        }
         [
             &QuickRow::MAIN[..],
             &QuickRow::PLAY,
@@ -687,6 +664,9 @@ impl QuickRow {
     }
 
     pub fn child(self) -> Option<QuickRow> {
+        if let Some(child) = self.fork_child() {
+            return Some(child);
+        }
         match self {
             QuickRow::Screen => Some(QuickRow::SCREEN[0]),
             QuickRow::Game => Some(QuickRow::GAME[0]),
@@ -708,7 +688,6 @@ impl QuickRow {
             QuickRow::ScreenGba => Some(QuickRow::SCREEN_GBA[0]),
             QuickRow::ScreenGbc => Some(QuickRow::SCREEN_GBC[0]),
             QuickRow::ScreenGb => Some(QuickRow::SCREEN_GB[0]),
-            QuickRow::ScreenPico8 => Some(QuickRow::SCREEN_PICO8[0]),
             _ => None,
         }
     }
@@ -745,14 +724,16 @@ impl QuickRow {
             QuickRow::GbaShader => "Shader",
             QuickRow::GbShader => "Shader",
             QuickRow::GbcShader => "Shader",
+            QuickRow::ScreenPico8 => "PICO-8",
             QuickRow::Pico8Shader => "Shader",
+            QuickRow::Pico8Scale => "Scale",
+            QuickRow::Pico8Core => "PICO-8 Core",
             QuickRow::GbaColourCorrection => "Color Correction",
             QuickRow::GbColourCorrection => "Color Correction",
             QuickRow::GbcColourCorrection => "Color Correction",
             QuickRow::Game => "Gameplay",
             QuickRow::ResumeInsert => "Resume on Insert",
             QuickRow::ResumePowerOn => "Resume on Power On",
-            QuickRow::Pico8Core => "PICO-8 Core",
             QuickRow::Rewind => "Rewind",
             QuickRow::GbPalette => "Palette",
             QuickRow::Theme => "Theme",
@@ -844,14 +825,11 @@ impl QuickRow {
             QuickRow::ScreenGba => "Game Boy Advance",
             QuickRow::ScreenGbc => "Game Boy Color",
             QuickRow::ScreenGb => "Game Boy",
-            QuickRow::ScreenPico8 => "PICO-8",
             QuickRow::GbBezel => "Bezel",
             QuickRow::GbcBezel => "Bezel",
-            QuickRow::GbaScale
-            | QuickRow::GbScale
-            | QuickRow::GbcScale
-            | QuickRow::Pico8Scale
-            | QuickRow::Scale => "Scale",
+            QuickRow::GbaScale | QuickRow::GbScale | QuickRow::GbcScale | QuickRow::Scale => {
+                "Scale"
+            }
             QuickRow::GbStretch | QuickRow::GbcStretch | QuickRow::Stretch => "Stretch",
             QuickRow::GbaBlending
             | QuickRow::GbcBlending
@@ -867,6 +845,9 @@ impl QuickRow {
     }
 
     pub fn opens(self) -> bool {
+        if self.fork_opens() {
+            return true;
+        }
         #[cfg(feature = "nds")]
         if self == QuickRow::FetchBoxArt {
             return true;
@@ -900,7 +881,6 @@ impl QuickRow {
                 | QuickRow::ScreenGba
                 | QuickRow::ScreenGbc
                 | QuickRow::ScreenGb
-                | QuickRow::ScreenPico8
                 | QuickRow::ScreenGeneral
                 | QuickRow::Network
                 | QuickRow::Wifi
@@ -1002,10 +982,13 @@ pub enum QuickValue {
     Dot,
     Simpletex,
     Shimmerless,
+    // The fork's own values; listed in quick_menu_fork.rs.
     Crt,
     Transparent,
     Glass,
     Circuit,
+    Fake08,
+    Pico8,
     Dark,
     Light,
     Show,
@@ -1051,12 +1034,14 @@ pub enum QuickValue {
     Both,
     Icon,
     Percentage,
-    Fake08,
-    Pico8,
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 63] = [
+    /// Every value, each at its own `index`: upstream's, listed below, and the fork's.
+    pub const ALL: [QuickValue; QuickValue::UPSTREAM.len() + QuickValue::FORK.len()] =
+        fork::values_by_index(&QuickValue::UPSTREAM, &QuickValue::FORK);
+
+    const UPSTREAM: [QuickValue; 57] = [
         QuickValue::Speed1_5,
         QuickValue::Speed2,
         QuickValue::Speed3,
@@ -1069,10 +1054,6 @@ impl QuickValue {
         QuickValue::Dot,
         QuickValue::Simpletex,
         QuickValue::Shimmerless,
-        QuickValue::Crt,
-        QuickValue::Transparent,
-        QuickValue::Glass,
-        QuickValue::Circuit,
         QuickValue::Dark,
         QuickValue::Light,
         QuickValue::Show,
@@ -1118,8 +1099,6 @@ impl QuickValue {
         QuickValue::Both,
         QuickValue::Icon,
         QuickValue::Percentage,
-        QuickValue::Fake08,
-        QuickValue::Pico8,
     ];
 
     pub const LEVELS: [QuickValue; 16] = [
@@ -1172,6 +1151,8 @@ impl QuickValue {
             QuickValue::Transparent => "Transparent",
             QuickValue::Glass => "Glass",
             QuickValue::Circuit => "Circuit",
+            QuickValue::Fake08 => "fake-08",
+            QuickValue::Pico8 => "PICO-8",
             QuickValue::Dark => "Dark",
             QuickValue::Light => "Light",
             QuickValue::Show => "Show",
@@ -1217,8 +1198,6 @@ impl QuickValue {
             QuickValue::Ghosting => "Ghosting",
             QuickValue::Https => "HTTPS",
             QuickValue::Http => "HTTP",
-            QuickValue::Fake08 => "fake-08",
-            QuickValue::Pico8 => "PICO-8",
         }
     }
 
@@ -1286,17 +1265,10 @@ pub fn quick_label_face(row: QuickRow, lit: bool) -> UndoFace {
     quick_text_face(row.label(), if lit { MENU_INK } else { DIM_INK })
 }
 
-/// The label faces for PICO-8's own button names, in `QuickRow::PICO8_NAMED` order. They go
-/// after every row's own label in `QuickMenuFaces::labels`.
-pub fn pico8_label_faces() -> Vec<[UndoFace; 2]> {
-    QuickRow::PICO8_NAMED
-        .iter()
-        .map(|r| {
-            let name = r.pico8_label().unwrap_or(r.label());
-            [false, true].map(|lit| quick_text_face(name, if lit { MENU_INK } else { DIM_INK }))
-        })
-        .collect()
-}
+// The fork's rows, values and PICO-8's own button names, kept apart from upstream's lists.
+#[path = "quick_menu_fork.rs"]
+mod fork;
+pub use fork::pico8_label_faces;
 
 fn cap_centre(label: &fontdue::Font, h: u32) -> f32 {
     match label.horizontal_line_metrics(MENU_PX) {
@@ -1803,19 +1775,6 @@ pub struct QuickMenu<'a> {
 }
 
 impl QuickMenu<'_> {
-    fn label_of<'f>(
-        &self,
-        faces: &'f QuickMenuFaces,
-        row: QuickRow,
-    ) -> Option<&'f [(TexId, u32, u32); 2]> {
-        let own = QuickRow::PICO8_NAMED
-            .iter()
-            .position(|r| *r == row)
-            .filter(|_| self.pico8)
-            .and_then(|at| faces.labels.get(QuickRow::ALL.len() + at));
-        own.or_else(|| faces.labels.get(row.index()))
-    }
-
     pub fn draw(&self, out: &mut Vec<Draw>) {
         match (self.over_game, self.row.page() == QuickRow::PLAY_SCREEN) {
             (false, _) => draw_menu_ground(self.canvas, self.ground, out),

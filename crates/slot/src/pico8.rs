@@ -132,7 +132,7 @@ pub fn stock_shelf(root: &Path) {
             false => eprintln!("slot: pico8: could not write {}", cart.display()),
         }
     }
-    shelve_favourites(root, |_| Fetched::Offline);
+    shelve_new_favourites(root, |_| Fetched::Offline);
     write_labels(root);
 }
 
@@ -156,8 +156,9 @@ pub fn playable(root: &Path, mut carts: Vec<slot_store::Cart>) -> Vec<slot_store
 
 /// Where PICO-8 lists the carts favourited in Splore, in its home.
 const FAVOURITES: &str = "favourites.txt";
-/// The favourites slot has put on the shelf, one id a line, so each goes on
-/// once and one taken off the shelf stays off.
+/// The favourites slot has put on the shelf, one a line, so each goes on
+/// once, one taken off the shelf stays off, and slot takes off only what it
+/// put there.
 const SHELVED: &str = "Config/pico8_favourites.txt";
 
 /// A cart favourited in Splore.
@@ -275,29 +276,50 @@ pub fn shelf_name(title: &str, id: &str) -> String {
     }
 }
 
-/// A favourite slot put on the shelf: its BBS id and the file it became, as a
-/// line `id<TAB>file` of `SHELVED`. Lines from before slot kept the file are
-/// the id alone.
+/// A favourite slot put on the shelf, as a line of `SHELVED`: its BBS id, a
+/// tab and the file slot wrote for it, and a tab and `missed` once a list of
+/// favourites came without it. An empty file is a favourite the owner had on
+/// the shelf already: slot wrote nothing for it, so takes nothing off. Lines
+/// from before slot kept the file are the id alone.
 struct Shelved {
     id: String,
-    file: Option<String>,
+    ours: Ours,
+    /// The last whole list of favourites Splore left was without it.
+    missed: bool,
 }
+
+/// What of a shelved favourite is slot's own, to take off again.
+#[derive(Clone, PartialEq, Eq)]
+enum Ours {
+    /// The cart slot wrote, by its name in the carts folder.
+    File(String),
+    /// Nothing: the cart was on the shelf before slot shelved it.
+    Nothing,
+    /// Not yet known: shelved before slot kept the file.
+    Unknown,
+}
+
+/// Marks a line of `SHELVED` whose favourite the last list was without.
+const MISSED: &str = "missed";
 
 fn read_shelved(record: &Path) -> Vec<Shelved> {
     std::fs::read_to_string(record)
         .unwrap_or_default()
         .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| match l.split_once('\t') {
-            Some((id, file)) => Shelved {
-                id: id.trim().to_string(),
-                file: Some(file.trim().to_string()).filter(|f| !f.is_empty()),
-            },
-            None => Shelved {
-                id: l.to_string(),
-                file: None,
-            },
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let mut fields = l.split('\t').map(str::trim);
+            let id = fields.next().unwrap_or_default().to_string();
+            let ours = match fields.next() {
+                None => Ours::Unknown,
+                Some("") => Ours::Nothing,
+                Some(file) => Ours::File(file.to_string()),
+            };
+            Shelved {
+                id,
+                ours,
+                missed: fields.any(|f| f == MISSED),
+            }
         })
         .collect()
 }
@@ -305,9 +327,20 @@ fn read_shelved(record: &Path) -> Vec<Shelved> {
 fn write_shelved(root: &Path, record: &Path, shelved: &[Shelved]) {
     let text: String = shelved
         .iter()
-        .map(|s| match &s.file {
-            Some(file) => format!("{}\t{file}\n", s.id),
-            None => format!("{}\n", s.id),
+        .map(|s| {
+            let file = match &s.ours {
+                Ours::Unknown if !s.missed => None,
+                Ours::File(file) => Some(file.as_str()),
+                _ => Some(""),
+            };
+            let mut line = s.id.clone();
+            if let Some(file) = file {
+                line = format!("{line}\t{file}");
+            }
+            if s.missed {
+                line = format!("{line}\t{MISSED}");
+            }
+            line + "\n"
         })
         .collect();
     let _ = std::fs::create_dir_all(root.join("Config"));
@@ -316,33 +349,47 @@ fn write_shelved(root: &Path, record: &Path, shelved: &[Shelved]) {
     }
 }
 
-/// The cart on the shelf a favourite became: the file slot wrote it to, or,
-/// for one shelved before slot kept that, the cart that is Splore's copy of
-/// it byte for byte.
-fn shelved_cart(root: &Path, home: &Path, shelved: &Shelved) -> Option<PathBuf> {
+/// The files a favourite may go on the shelf as, in the order slot tries
+/// them: its name, then its name with its id when that one is taken.
+fn shelf_files(fav: &Favourite) -> [String; 2] {
+    let name = shelf_name(&fav.title, &fav.id);
+    [
+        format!("{name}.p8.png"),
+        format!("{name} ({}).p8.png", fav.id),
+    ]
+}
+
+/// What a favourite shelved before slot kept its file became: the cart under
+/// one of the names slot gives a favourite that is Splore's copy byte for
+/// byte. A copy under any other name is the owner's, and stays.
+fn shelved_before(root: &Path, home: &Path, fav: &Favourite) -> Ours {
+    let Some(bytes) = bbs_cart(home, &fav.id).and_then(|p| std::fs::read(p).ok()) else {
+        return Ours::Nothing;
+    };
     let dir = carts_dir(root);
-    if let Some(file) = &shelved.file {
-        // Only a plain name in the carts folder: the record is a file on the card.
-        let plain = Path::new(file).file_name().is_some_and(|n| n == file.as_str());
-        return plain.then(|| dir.join(file)).filter(|p| p.is_file());
-    }
-    let bytes = std::fs::read(bbs_cart(home, &shelved.id)?).ok()?;
-    std::fs::read_dir(&dir)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| is_cart(p) && !is_splore(p))
-        .find(|p| std::fs::read(p).is_ok_and(|b| b == bytes))
+    shelf_files(fav)
+        .into_iter()
+        .find(|n| std::fs::read(dir.join(n)).is_ok_and(|b| b == bytes))
+        .map_or(Ours::Nothing, Ours::File)
+}
+
+/// The cart slot wrote for a favourite, if it is still on the shelf.
+fn shelved_cart(root: &Path, shelved: &Shelved) -> Option<PathBuf> {
+    let Ours::File(file) = &shelved.ours else {
+        return None;
+    };
+    // Only a plain name in the carts folder: the record is a file on the card.
+    let plain = Path::new(file).file_name().is_some_and(|n| n == file.as_str());
+    let cart = carts_dir(root).join(file);
+    (plain && cart.is_file() && !is_splore(&cart)).then_some(cart)
 }
 
 /// Takes a favourite that is no longer one off the shelf: its cart, its label
 /// and the core picked for it. Its saves stay, for if it comes back.
-fn take_off_shelf(root: &Path, home: &Path, shelved: &Shelved) {
-    let Some(cart) = shelved_cart(root, home, shelved) else {
+fn take_off_shelf(root: &Path, shelved: &Shelved) {
+    let Some(cart) = shelved_cart(root, shelved) else {
         return;
     };
-    if is_splore(&cart) {
-        return;
-    }
     if let Err(e) = std::fs::remove_file(&cart) {
         eprintln!("slot: pico8: {}: {e}", cart.display());
         return;
@@ -365,14 +412,43 @@ fn take_off_shelf(root: &Path, home: &Path, shelved: &Shelved) {
     }
 }
 
-/// Keeps the PICO-8 shelf in step with Splore's favourites. Every cart
-/// favourited there goes on, once each, as a `.p8.png` under its title: the
-/// cart is Splore's own copy when it has one, or whatever `fetch` gets from
-/// the BBS. One slot put on and the owner has since unfavourited comes off
-/// again. A cart taken off the shelf by hand stays off while it is still a
-/// favourite. Returns how many went on; their labels are drawn with the
-/// others' at the next boot.
-pub fn shelve_favourites(root: &Path, mut fetch: impl FnMut(&str) -> Fetched) -> usize {
+/// Whether `text` reads as a list of favourites PICO-8 finished writing: at
+/// least one favourite in it, and its last line with all its fields. A write
+/// cut short, by PICO-8 being killed or the power going, leaves the file
+/// empty or its last line short. One cut between two lines looks whole,
+/// which is why a favourite comes off only once two lists in a row are
+/// without it.
+fn whole_list(text: &str, favourites: &[Favourite]) -> bool {
+    !favourites.is_empty()
+        && text
+            .lines()
+            .rfind(|l| !l.trim().is_empty())
+            .is_some_and(|l| l.split('|').count() >= 7)
+}
+
+/// Keeps the PICO-8 shelf in step with Splore's favourites, once Splore has
+/// quit. Every cart favourited there goes on, once each, as a `.p8.png`
+/// under its title: the cart is Splore's own copy when it has one, or
+/// whatever `fetch` gets from the BBS. A favourite the owner has on the
+/// shelf already, byte for byte, stays theirs: slot writes nothing for it,
+/// and so takes nothing off for it. One slot put on comes off again once
+/// the owner has unfavourited it: when the lists two Splores in a row left
+/// are both whole and both without it, so that a list cut short never
+/// empties the shelf. A cart taken off the shelf by hand stays off while it
+/// is still a favourite. Returns how many went on; their labels are drawn
+/// with the others' at the next boot.
+pub fn shelve_favourites(root: &Path, fetch: impl FnMut(&str) -> Fetched) -> usize {
+    shelve(root, true, fetch)
+}
+
+/// As `shelve_favourites`, without counting the list towards taking a cart
+/// off: for the list read at boot, which no Splore has written since it was
+/// last read, or one PICO-8 was killed while it may have been writing.
+pub fn shelve_new_favourites(root: &Path, fetch: impl FnMut(&str) -> Fetched) -> usize {
+    shelve(root, false, fetch)
+}
+
+fn shelve(root: &Path, counts: bool, mut fetch: impl FnMut(&str) -> Fetched) -> usize {
     let home = home_dir(root);
     let Ok(text) = std::fs::read_to_string(home.join(FAVOURITES)) else {
         return 0;
@@ -380,21 +456,39 @@ pub fn shelve_favourites(root: &Path, mut fetch: impl FnMut(&str) -> Fetched) ->
     let favourites = parse_favourites(&text);
     let record = root.join(SHELVED);
     let mut shelved = read_shelved(&record);
-    // Lines none of which read as a favourite are a list slot does not
-    // understand, not an empty one: nothing comes off for that.
-    let understood = !favourites.is_empty() || text.lines().all(|l| l.trim().is_empty());
-    if understood {
-        let before = shelved.len();
-        shelved.retain(|s| {
-            let kept = favourites.iter().any(|f| f.id == s.id);
-            if !kept {
-                take_off_shelf(root, &home, s);
-            }
-            kept
-        });
-        if shelved.len() != before {
-            write_shelved(root, &record, &shelved);
+    let whole = counts && whole_list(&text, &favourites);
+    let mut changed = false;
+    shelved.retain_mut(|s| {
+        let listed = favourites.iter().find(|f| f.id == s.id);
+        if let (Some(fav), Ours::Unknown) = (listed, &s.ours) {
+            s.ours = shelved_before(root, &home, fav);
+            changed = true;
         }
+        match (listed, whole, s.missed) {
+            (Some(_), _, missed) => {
+                s.missed = false;
+                changed |= missed;
+                true
+            }
+            // A list slot cannot trust says nothing of what is gone.
+            (None, false, _) => true,
+            (None, true, false) => {
+                s.missed = true;
+                if s.ours == Ours::Unknown {
+                    s.ours = Ours::Nothing;
+                }
+                changed = true;
+                true
+            }
+            (None, true, true) => {
+                take_off_shelf(root, s);
+                changed = true;
+                false
+            }
+        }
+    });
+    if changed {
+        write_shelved(root, &record, &shelved);
     }
     let mut offline = false;
     let mut added = 0;
@@ -422,58 +516,178 @@ pub fn shelve_favourites(root: &Path, mut fetch: impl FnMut(&str) -> Fetched) ->
             continue;
         }
         let dir = carts_dir(root);
-        let name = shelf_name(&fav.title, &fav.id);
-        let cart = [name.clone(), format!("{name} ({})", fav.id)]
-            .into_iter()
-            .map(|n| dir.join(format!("{n}.p8.png")))
-            .find(|p| !p.exists() || std::fs::read(p).is_ok_and(|b| b == bytes));
-        let Some(cart) = cart else {
-            eprintln!("slot: pico8: no free name for {}", fav.id);
-            continue;
+        let found = shelf_files(&fav).into_iter().find_map(|name| {
+            let cart = dir.join(&name);
+            match std::fs::read(&cart) {
+                Ok(b) if b == bytes => Some((cart, None)),
+                Ok(_) => None,
+                Err(_) if cart.exists() => None,
+                Err(_) => Some((cart, Some(name))),
+            }
+        });
+        let ours = match found {
+            None => {
+                eprintln!("slot: pico8: no free name for {}", fav.id);
+                continue;
+            }
+            // The owner put this very cart there: it stays theirs.
+            Some((cart, None)) => {
+                eprintln!(
+                    "slot: pico8: favourite {} is on the shelf already as {}",
+                    fav.id,
+                    cart.display()
+                );
+                Ours::Nothing
+            }
+            Some((cart, Some(name))) => {
+                let _ = std::fs::create_dir_all(&dir);
+                if let Err(e) = slot_store::atomic_write(&cart, &bytes) {
+                    eprintln!("slot: pico8: {}: {e}", cart.display());
+                    continue;
+                }
+                eprintln!(
+                    "slot: pico8: favourite {} on the shelf as {}",
+                    fav.id,
+                    cart.display()
+                );
+                added += 1;
+                Ours::File(name)
+            }
         };
-        let _ = std::fs::create_dir_all(&dir);
-        if let Err(e) = slot_store::atomic_write(&cart, &bytes) {
-            eprintln!("slot: pico8: {}: {e}", cart.display());
-            continue;
-        }
-        eprintln!("slot: pico8: favourite {} on the shelf as {}", fav.id, cart.display());
         shelved.push(Shelved {
             id: fav.id,
-            file: cart.file_name().map(|n| n.to_string_lossy().into_owned()),
+            ours,
+            missed: false,
         });
-        added += 1;
         write_shelved(root, &record, &shelved);
     }
     added
 }
 
-/// Asks the BBS for a cart.
-pub fn fetch_bbs(agent: &ureq::Agent, id: &str) -> Fetched {
+/// Asks the BBS for a cart, waiting at most `within` for all of it.
+pub fn fetch_bbs(agent: &ureq::Agent, id: &str, within: std::time::Duration) -> Fetched {
     let Some(url) = bbs_url(id) else {
         return Fetched::Missing;
     };
-    fetch_url(agent, &url, BBS_CART_LIMIT)
+    fetch_url(agent, &url, BBS_CART_LIMIT, within)
 }
 
 /// Asks the BBS which cart a name stands for now, as PICO-8 does for
 /// `load("#name")`: its answer has the cart's id, revision and all, on a
 /// `lid:` line.
-pub fn fetch_bbs_info(agent: &ureq::Agent, name: &str) -> Fetched {
+pub fn fetch_bbs_info(agent: &ureq::Agent, name: &str, within: std::time::Duration) -> Fetched {
     if !is_bbs_id(name) {
         return Fetched::Missing;
     }
     let url = format!("https://www.lexaloffle.com/bbs/cpost_lister3.php?nfo=1&lid={name}");
-    fetch_url(agent, &url, BBS_INFO_LIMIT)
+    fetch_url(agent, &url, BBS_INFO_LIMIT, within)
 }
 
 /// The BBS's answer about a cart is a few short lines.
 const BBS_INFO_LIMIT: u64 = 4 << 10;
 
-fn fetch_url(agent: &ureq::Agent, url: &str, limit: u64) -> Fetched {
-    let response = match agent.get(url).call() {
+/// What an HTTP error status means for the cart asked for: gone for good, or
+/// a BBS that is not answering just now.
+pub fn status_fetched(code: u16) -> Fetched {
+    match code {
+        408 | 429 | 500.. => Fetched::Offline,
+        _ => Fetched::Missing,
+    }
+}
+
+/// Where slot keeps the names the BBS said it does not have, so they are not
+/// asked for again every time Splore closes.
+const NOT_ON_BBS: &str = "Config/pico8_not_on_bbs.txt";
+/// How many such names slot keeps, the latest.
+const NOT_ON_BBS_MAX: usize = 256;
+
+/// Limits what slot asks the BBS for after Splore, while the owner waits for
+/// the shelf: nothing once `total` has passed, and nothing the BBS has said,
+/// this time or before, that it does not have. What is left goes on the
+/// next time Splore closes.
+pub struct BbsBudget {
+    until: std::time::Instant,
+    record: PathBuf,
+    missing: std::cell::RefCell<Vec<String>>,
+    changed: std::cell::Cell<bool>,
+    spent: std::cell::Cell<bool>,
+}
+
+impl BbsBudget {
+    pub fn new(root: &Path, total: std::time::Duration) -> BbsBudget {
+        let record = root.join(NOT_ON_BBS);
+        let missing = std::fs::read_to_string(&record)
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|l| is_bbs_id(l))
+            .map(str::to_string)
+            .collect();
+        BbsBudget {
+            until: std::time::Instant::now() + total,
+            record,
+            missing: std::cell::RefCell::new(missing),
+            changed: std::cell::Cell::new(false),
+            // With no time at all there is nothing to say about running out.
+            spent: std::cell::Cell::new(total.is_zero()),
+        }
+    }
+
+    /// Asks `fetch` about `name`, giving it the time left, unless the BBS
+    /// is known not to have it or the time is up.
+    pub fn ask(&self, name: &str, fetch: impl FnOnce(std::time::Duration) -> Fetched) -> Fetched {
+        if self.missing.borrow().iter().any(|m| m == name) {
+            return Fetched::Missing;
+        }
+        let left = self.until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            if !self.spent.replace(true) {
+                eprintln!("slot: pico8: out of time for the BBS, the rest next time");
+            }
+            return Fetched::Offline;
+        }
+        let fetched = fetch(left);
+        if let Fetched::Missing = fetched {
+            let mut missing = self.missing.borrow_mut();
+            missing.push(name.to_string());
+            let over = missing.len().saturating_sub(NOT_ON_BBS_MAX);
+            missing.drain(..over);
+            self.changed.set(true);
+        }
+        fetched
+    }
+
+    /// Keeps the names the BBS does not have for the next time.
+    pub fn save(&self) {
+        if !self.changed.get() {
+            return;
+        }
+        let text: String = self.missing.borrow().iter().map(|m| format!("{m}\n")).collect();
+        if let Some(dir) = self.record.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = slot_store::atomic_write(&self.record, text.as_bytes()) {
+            eprintln!("slot: pico8: {}: {e}", self.record.display());
+        }
+    }
+}
+
+fn fetch_url(agent: &ureq::Agent, url: &str, limit: u64, within: std::time::Duration) -> Fetched {
+    // Over HTTPS all the way: a redirect to plain HTTP is not followed.
+    let request = agent
+        .get(url)
+        .config()
+        .https_only(true)
+        .timeout_global(Some(within))
+        .build();
+    let response = match request.call() {
         Ok(r) => r,
         Err(ureq::Error::StatusCode(code)) => {
             eprintln!("slot: pico8: {url}: {code}");
+            return status_fetched(code);
+        }
+        Err(ureq::Error::RequireHttpsOnly(to)) => {
+            eprintln!("slot: pico8: {url}: sent on to {to}, not followed");
             return Fetched::Missing;
         }
         Err(e) => {
@@ -481,15 +695,19 @@ fn fetch_url(agent: &ureq::Agent, url: &str, limit: u64) -> Fetched {
             return Fetched::Offline;
         }
     };
-    let mut bytes = Vec::new();
     match response
         .into_body()
         .into_with_config()
         .limit(limit)
-        .reader()
-        .read_to_end(&mut bytes)
+        .read_to_vec()
     {
-        Ok(_) => Fetched::Cart(bytes),
+        Ok(bytes) => Fetched::Cart(bytes),
+        // An answer too big to be the cart is this cart's trouble, not the
+        // network's: the next may come.
+        Err(e @ ureq::Error::BodyExceedsLimit(_)) => {
+            eprintln!("slot: pico8: {url}: {e}");
+            Fetched::Missing
+        }
         Err(e) => {
             eprintln!("slot: pico8: {url}: {e}");
             Fetched::Offline
@@ -552,19 +770,24 @@ impl Wget {
 
 /// `slot --wget`: fetches as `wget` would, with wget's exit codes: 0 done,
 /// 1 bad arguments, 3 the file could not be written, 4 no network, 8 the
-/// server said no.
+/// server said no, or answered with more than Splore could want.
 pub fn wget(args: &[String]) -> i32 {
     let Some(job) = Wget::parse(args) else {
         eprintln!("slot: wget: no URL in {args:?}");
         return 1;
     };
     // Splore asks for carts the moment it opens, while the Wi-Fi slot just
-    // started is still getting an address: wait for it rather than fail.
-    if !resolves(&job.url, WGET_NETWORK_WAIT) {
+    // started is still getting an address: the first download waits for it
+    // rather than fail. The rest, and all of them with no network coming,
+    // only look once.
+    let file = std::env::var_os(WGET_WAIT_ENV).map(PathBuf::from);
+    if !resolves(&job.url, take_network_wait(file.as_deref())) {
         eprintln!("slot: wget: {}: no network", job.url);
         return 4;
     }
     let agent = crate::update::agent(WGET_TIMEOUT);
+    // What is asked for over HTTPS is not sent on over plain HTTP.
+    let https = job.url.starts_with("https://");
     let reply = match &job.post {
         Some(file) => {
             let Ok(body) = std::fs::read(file) else {
@@ -573,10 +796,13 @@ pub fn wget(args: &[String]) -> i32 {
             };
             agent
                 .post(&job.url)
+                .config()
+                .https_only(https)
+                .build()
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .send(&body[..])
         }
-        None => agent.get(&job.url).call(),
+        None => agent.get(&job.url).config().https_only(https).build().call(),
     };
     let reply = match reply {
         Ok(r) => r,
@@ -584,22 +810,33 @@ pub fn wget(args: &[String]) -> i32 {
             eprintln!("slot: wget: {}: {code}", job.url);
             return 8;
         }
+        Err(ureq::Error::RequireHttpsOnly(to)) => {
+            eprintln!("slot: wget: {}: sent on to {to}, not followed", job.url);
+            return 8;
+        }
         Err(e) => {
             eprintln!("slot: wget: {}: {e}", job.url);
             return 4;
         }
     };
-    let mut body = Vec::new();
-    if let Err(e) = reply
+    let body = match reply
         .into_body()
         .into_with_config()
         .limit(WGET_LIMIT)
-        .reader()
-        .read_to_end(&mut body)
+        .read_to_vec()
     {
-        eprintln!("slot: wget: {}: {e}", job.url);
-        return 4;
-    }
+        Ok(body) => body,
+        // Too big to be what Splore asked for: the server's answer was no
+        // good, which wget says as it does for any other.
+        Err(e @ ureq::Error::BodyExceedsLimit(_)) => {
+            eprintln!("slot: wget: {}: {e}", job.url);
+            return 8;
+        }
+        Err(e) => {
+            eprintln!("slot: wget: {}: {e}", job.url);
+            return 4;
+        }
+    };
     let written = match job.out.as_deref() {
         Some(p) if p != Path::new("-") => std::fs::write(p, &body),
         _ => std::io::Write::write_all(&mut std::io::stdout(), &body),
@@ -614,8 +851,34 @@ pub fn wget(args: &[String]) -> i32 {
 }
 
 const WGET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// How long a download waits for the network to come up.
+/// How long the first download waits for the network to come up.
 const WGET_NETWORK_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// Where `wget` finds how long it may wait for the network: a file beside
+/// the script, which the first download empties for the ones after.
+pub const WGET_WAIT_ENV: &str = "SLOT_WGET_WAIT";
+const WGET_WAIT_FILE: &str = "network-wait";
+
+/// Leaves `wait` in `file` for the first download of this PICO-8.
+pub fn give_network_wait(file: &Path, wait: std::time::Duration) -> std::io::Result<()> {
+    std::fs::write(file, format!("{}\n", wait.as_secs()))
+}
+
+/// How long this download may wait for the network: what `file` was given,
+/// once; nothing after that, nor without one.
+pub fn take_network_wait(file: Option<&Path>) -> std::time::Duration {
+    let Some(file) = file else {
+        return std::time::Duration::ZERO;
+    };
+    let secs = std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(WGET_NETWORK_WAIT.as_secs());
+    if secs > 0 {
+        let _ = std::fs::write(file, "0\n");
+    }
+    std::time::Duration::from_secs(secs)
+}
 
 /// Whether the host in `url` can be looked up, trying again until `wait`
 /// has passed.
@@ -750,29 +1013,118 @@ pub fn find_binary(dir: &Path) -> Option<(PathBuf, Arch)> {
     BINARIES.iter().find_map(|(name, arch)| {
         dirs.iter()
             .map(|d| d.join(name))
-            .find(|p| p.is_file() && p.with_file_name("pico8.dat").is_file())
+            .find(|p| p.is_file() && p.with_file_name("pico8.dat").is_file() && !foreign_binary(p))
             .map(|p| (p, *arch))
     })
 }
 
+/// The ELF machine numbers of 32-bit ARM and of AArch64.
+const EM_ARM: u16 = 40;
+const EM_AARCH64: u16 = 183;
+
+/// The machine an ELF header says its program is for, read in the header's
+/// own byte order; `None` for anything that is not a whole ELF header.
+pub fn elf_machine(header: &[u8]) -> Option<u16> {
+    if header.len() < 20 || !header.starts_with(b"\x7fELF") {
+        return None;
+    }
+    let bytes = [header[18], header[19]];
+    match header[5] {
+        1 => Some(u16::from_le_bytes(bytes)),
+        2 => Some(u16::from_be_bytes(bytes)),
+        _ => None,
+    }
+}
+
+/// True when `header` is plainly a program for another machine than the
+/// handheld: the PC build of PICO-8 put where the Raspberry Pi one goes.
+/// What cannot be read is not held against it.
+pub fn for_another_machine(header: &[u8]) -> bool {
+    elf_machine(header).is_some_and(|m| m != EM_ARM && m != EM_AARCH64)
+}
+
+fn foreign_binary(path: &Path) -> bool {
+    let mut header = Vec::with_capacity(20);
+    let read = std::fs::File::open(path).and_then(|f| f.take(20).read_to_end(&mut header));
+    read.is_ok() && for_another_machine(&header)
+}
+
+/// Each part of a version: its number, and the letter after it.
+pub type ZipVersion = Vec<(u32, String)>;
+
+/// The version in a PICO-8 zip's name, as numbers to compare: `0.2.10` is
+/// `[(0, ""), (2, ""), (10, "")]` and comes after `0.2.9`; `0.2.6b` is
+/// `[(0, ""), (2, ""), (6, "b")]` and comes after `0.2.6`. A name without
+/// one sorts first.
+pub fn zip_version(name: &str) -> ZipVersion {
+    let lower = name.to_ascii_lowercase();
+    let rest = lower.strip_prefix("pico-8").unwrap_or(&lower);
+    let token = rest
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+        .find(|t| t.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or_default();
+    token
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let number = part[..digits].parse().unwrap_or(u32::MAX);
+            (number, part[digits..].to_string())
+        })
+        .collect()
+}
+
+/// Whether the zip at `path` holds a PICO-8 that runs here: `pico8.dat` and
+/// one of `BINARIES` not built for another machine. Lexaloffle's Windows and
+/// Mac zips have no such binary, and the PC one's is for an Intel machine.
+pub fn zip_runs_here(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    let entries: Vec<(String, PathBuf)> = archive
+        .file_names()
+        .filter_map(|n| Some((n.to_string(), inside_install(n)?)))
+        .collect();
+    if !entries.iter().any(|(_, at)| at == Path::new("pico8.dat")) {
+        return false;
+    }
+    entries.iter().any(|(name, at)| {
+        if !BINARIES.iter().any(|(b, _)| at == Path::new(b)) {
+            return false;
+        }
+        let mut header = Vec::with_capacity(20);
+        let read = match archive.by_name(name) {
+            Ok(entry) => entry.take(20).read_to_end(&mut header).is_ok(),
+            Err(_) => false,
+        };
+        read && !for_another_machine(&header)
+    })
+}
+
 /// The Raspberry Pi zip as it comes from Lexaloffle, left whole in `BIOS`
-/// or `BIOS/PICO-8`.
+/// or `BIOS/PICO-8`: of the `pico-8*.zip` there, the newest that holds a
+/// PICO-8 for this machine.
 pub fn find_zip(root: &Path) -> Option<PathBuf> {
     let bios = crate::root::bios_dir(root);
     [install_dir(root), bios].iter().find_map(|dir| {
-        let mut zips: Vec<PathBuf> = std::fs::read_dir(dir)
+        let mut zips: Vec<(ZipVersion, String, PathBuf)> = std::fs::read_dir(dir)
             .ok()?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                name.starts_with("pico-8") && name.ends_with(".zip") && !name.starts_with("._")
+            .filter_map(|p| {
+                let name = p.file_name()?.to_string_lossy().to_ascii_lowercase();
+                let fits =
+                    name.starts_with("pico-8") && name.ends_with(".zip") && !name.starts_with("._");
+                fits.then(|| (zip_version(&name), name, p))
             })
             .collect();
         zips.sort();
-        zips.pop()
+        zips.into_iter()
+            .rev()
+            .map(|(_, _, p)| p)
+            .find(|p| zip_runs_here(p))
     })
 }
 
@@ -781,11 +1133,17 @@ pub fn installed(root: &Path) -> bool {
     find_binary(&install_dir(root)).is_some() || find_zip(root).is_some()
 }
 
+/// The most room `unpack` sets aside for an entry before reading it: the
+/// size is only what the zip says, not what it holds.
+const UNPACK_RESERVE: u64 = 16 << 20;
+
 /// Unpacks the Raspberry Pi zip into `BIOS/PICO-8`, dropping its top
 /// `pico-8/` folder, when no binary is there yet. Returns the binary.
 pub fn unpack(root: &Path) -> std::io::Result<Option<(PathBuf, Arch)>> {
     let dir = install_dir(root);
     if let Some(found) = find_binary(&dir) {
+        // One unpacked by an earlier slot, which left it unable to run.
+        make_runnable(&found.0);
         return Ok(Some(found));
     }
     let Some(zip) = find_zip(root) else {
@@ -808,11 +1166,35 @@ pub fn unpack(root: &Path) -> std::io::Result<Option<(PathBuf, Arch)>> {
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        let mut bytes = Vec::with_capacity(entry.size().min(UNPACK_RESERVE) as usize);
         entry.read_to_end(&mut bytes)?;
         slot_store::atomic_write(&out, &bytes)?;
+        // The binaries run as themselves, so PICO-8 finds pico8.dat beside
+        // them: `atomic_write` leaves a file that cannot.
+        let binary = BINARIES.iter().any(|(b, _)| inside == Path::new(b));
+        let runs = entry.unix_mode().is_some_and(|m| m & 0o111 != 0);
+        if binary || runs {
+            make_runnable(&out);
+        }
     }
     Ok(find_binary(&dir))
+}
+
+/// Lets `path` run as a program, where the card keeps such a thing; on a
+/// card that does not, PICO-8 goes through its loader.
+fn make_runnable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if runs_directly(path) {
+            return;
+        }
+        if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)) {
+            eprintln!("slot: pico8: {}: {e}", path.display());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Where a zip entry lands under `BIOS/PICO-8`: plain names only, so nothing
@@ -1600,15 +1982,16 @@ pub fn write_next(run: &Path, launch: &Launch) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-pub use runner::{play, run, still_quitting, Ended, Window};
+pub use runner::{finish_quitting, play, run, still_quitting, Ended, Window};
 
 #[cfg(unix)]
 mod runner {
     use std::fs::File;
     use std::io::Read;
     use std::os::unix::io::AsRawFd;
+    use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command};
+    use std::process::{Child, Command, ExitStatus};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -1653,9 +2036,10 @@ mod runner {
             .is_some_and(|h| !h.is_finished())
     }
 
-    /// Waits for a PICO-8 still quitting from the last game, so two never
-    /// run at once.
-    fn wait_for_the_last() {
+    /// Waits for a PICO-8 still quitting from the last game, which is killed
+    /// once `QUIT_GRACE` is up: so two never run at once, and so none is left
+    /// running when slot stops, starts again or powers off.
+    pub fn finish_quitting() {
         let last = QUITTING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1668,6 +2052,7 @@ mod runner {
     /// Lets PICO-8 finish quitting while slot carries on: it was told to,
     /// and is killed if it is still there after `QUIT_GRACE`.
     fn leave_quitting(mut child: Child, since: Instant) {
+        let pid = child.id() as libc::pid_t;
         let reaper = std::thread::Builder::new()
             .name("slot-pico8-quit".into())
             .spawn(move || {
@@ -1683,7 +2068,7 @@ mod runner {
                         }
                         Ok(None) if since.elapsed() > QUIT_GRACE => {
                             eprintln!("slot: pico8: did not quit, killing it");
-                            let _ = child.kill();
+                            signal(pid, libc::SIGKILL);
                             let _ = child.wait();
                             return;
                         }
@@ -1701,8 +2086,23 @@ mod runner {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
             }
-            Err(e) => eprintln!("slot: pico8: {e}"),
+            Err(e) => {
+                eprintln!("slot: pico8: {e}, killing it");
+                signal(pid, libc::SIGKILL);
+            }
         }
+    }
+
+    /// Signals PICO-8 and what it started, `sh` and the `wget` under it:
+    /// PICO-8 leads a process group of its own.
+    fn signal(pid: libc::pid_t, sig: libc::c_int) {
+        unsafe { libc::kill(-pid, sig) };
+    }
+
+    /// Asks PICO-8 to quit, stopped or not.
+    fn ask_to_quit(pid: libc::pid_t) {
+        signal(pid, libc::SIGTERM);
+        signal(pid, libc::SIGCONT);
     }
 
     /// Time since slot started, to line the runner's steps up with slot's.
@@ -1747,7 +2147,7 @@ mod runner {
         window: Window,
         seated: Option<Still>,
     ) -> Ended {
-        wait_for_the_last();
+        finish_quitting();
         eprintln!("slot: pico8: playing at {}", at());
         let (mut overlay, lent) = match window {
             Window::Own => (None, false),
@@ -1804,7 +2204,7 @@ mod runner {
             Some(s) => {
                 s.set_volume(crate::pico8_hud::output_volume(&state, headphones));
                 s.set_gain(crate::pico8_hud::screen_gain(&state));
-                s.set_shader(state.shader_pico8);
+                s.set_shader(state.pico8.shader);
                 256
             }
             None => volume(&state, headphones),
@@ -1818,7 +2218,10 @@ mod runner {
             .current_dir(&install)
             .env("LD_LIBRARY_PATH", library_path(&install, arch))
             .env("HOME", home_dir(root))
-            .env("SDL_GAMECONTROLLERCONFIG", mappings.join("\n"));
+            .env("SDL_GAMECONTROLLERCONFIG", mappings.join("\n"))
+            // Its own group, so stopping, carrying on and quitting reach
+            // the downloads Splore runs as well as PICO-8.
+            .process_group(0);
         for (var, path) in gl_drivers(&library_dirs(&install, arch)) {
             eprintln!("slot: pico8: {var}={}", path.display());
             command.env(var, path);
@@ -1834,12 +2237,17 @@ mod runner {
         if let Some(s) = &shared {
             command.env(HUD_ENV, s.path());
         }
-        match put_wget(root, run) {
+        let wget_dir = match put_wget(root, run) {
             Ok(dir) => {
                 command.env("PATH", path_with(&dir, std::env::var_os("PATH").as_deref()));
+                command.env(WGET_WAIT_ENV, dir.join(WGET_WAIT_FILE));
+                Some(dir)
             }
-            Err(e) => eprintln!("slot: pico8: no wget for Splore: {e}"),
-        }
+            Err(e) => {
+                eprintln!("slot: pico8: no wget for Splore: {e}");
+                None
+            }
+        };
         // The cart seated in the slot, the screen off: leaving PICO-8 powers
         // off into it, and slot ejects the cart from it, so there is no black
         // between them, nor the boot screen slot handed over on.
@@ -1853,8 +2261,19 @@ mod runner {
         }
         let wifi = match launch {
             Launch::Splore => Wifi::up(root, run),
-            Launch::Cart(_) => Wifi::Untouched,
+            Launch::Cart(_) => Wifi::as_it_is(run),
         };
+        // The first download waits for the network slot just started; with
+        // none coming, no download waits at all.
+        if let Some(dir) = &wget_dir {
+            let wait = match wifi {
+                Wifi::Off => Duration::ZERO,
+                Wifi::AlreadyUp | Wifi::Started => WGET_NETWORK_WAIT,
+            };
+            if let Err(e) = give_network_wait(&dir.join(WGET_WAIT_FILE), wait) {
+                eprintln!("slot: pico8: {}: {e}", dir.display());
+            }
+        }
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -1873,7 +2292,7 @@ mod runner {
         // ejects it. Splore is waited for: what it downloaded goes on the
         // shelf once it is done.
         let leave = lent && matches!(launch, Launch::Cart(_));
-        let code = watch(
+        let ended = watch(
             &mut child,
             keymap,
             &mut platform,
@@ -1886,8 +2305,12 @@ mod runner {
             leave,
         );
         platform.set_backlight(state.brightness + 1);
-        match code {
-            Some(code) => eprintln!("slot: pico8: exited {code} at {}", at()),
+        match ended {
+            Some(status) => eprintln!(
+                "slot: pico8: exited {} at {}",
+                status.code().unwrap_or(-1),
+                at()
+            ),
             None => {
                 eprintln!("slot: pico8: back to slot at {}, PICO-8 still quitting", at());
                 leave_quitting(child, Instant::now());
@@ -1897,8 +2320,28 @@ mod runner {
         // still up for the ones Splore never downloaded. slot scans the
         // shelf again once it has the device back.
         if *launch == Launch::Splore {
+            // The owner waits for the shelf meanwhile: the BBS gets
+            // `BBS_BUDGET` in all, and none without a network to reach it.
+            let total = match wifi {
+                Wifi::Off => Duration::ZERO,
+                Wifi::AlreadyUp | Wifi::Started => BBS_BUDGET,
+            };
+            let budget = BbsBudget::new(root, total);
             let agent = crate::update::agent(BBS_TIMEOUT);
-            let added = shelve_favourites(root, |id| fetch_bbs(&agent, id));
+            // slot told to stop asks the BBS for nothing more.
+            let online = !crate::crash::stopping();
+            let fetch = |id: &str| match online {
+                true => budget.ask(id, |left| fetch_bbs(&agent, id, left.min(BBS_TIMEOUT))),
+                false => Fetched::Offline,
+            };
+            // A PICO-8 killed may have been writing its favourites: that
+            // list puts carts on, but counts for nothing towards taking any
+            // off.
+            let killed = ended.is_none_or(|s| s.signal() == Some(libc::SIGKILL));
+            let added = match killed {
+                false => shelve_favourites(root, fetch),
+                true => shelve_new_favourites(root, fetch),
+            };
             if added > 0 {
                 eprintln!("slot: pico8: {added} favourite(s) put on the shelf");
             }
@@ -1906,12 +2349,18 @@ mod runner {
             // on from the shelf, where there is no network.
             let loaded = fetch_loaded_carts(
                 root,
-                |name| fetch_bbs_info(&agent, name),
-                |id| fetch_bbs(&agent, id),
+                |name| match online {
+                    true => budget.ask(name, |left| {
+                        fetch_bbs_info(&agent, name, left.min(BBS_TIMEOUT))
+                    }),
+                    false => Fetched::Offline,
+                },
+                fetch,
             );
             if loaded > 0 {
                 eprintln!("slot: pico8: {loaded} cart(s) the shelf's games load fetched");
             }
+            budget.save();
         }
         wifi.down(root);
         true
@@ -1929,6 +2378,10 @@ mod runner {
         Ok(dir)
     }
 
+    /// How long slot spends on the BBS after Splore, all told, before it
+    /// gives the owner the shelf; what is left waits for the next time.
+    const BBS_BUDGET: Duration = Duration::from_secs(20);
+
     const UDHCPC: &str = "/sbin/udhcpc";
     const DHCP_PID: &str = "/run/udhcpc.wlan0.pid";
 
@@ -1936,15 +2389,29 @@ mod runner {
     /// on screens that use it. It joins the networks saved in slot's Wi-Fi
     /// settings and leaves again after, unless slot already had it up.
     enum Wifi {
-        Untouched,
+        /// No network: none saved, or it would not start.
+        Off,
+        /// slot had it up already, and leaves it so.
+        AlreadyUp,
         Started,
     }
 
     impl Wifi {
+        /// The network as slot left it, for a cart played from the shelf.
+        fn as_it_is(run: &Path) -> Wifi {
+            match run.join("slotwifi.on").exists() {
+                true => Wifi::AlreadyUp,
+                false => Wifi::Off,
+            }
+        }
+
         fn up(root: &Path, run: &Path) -> Wifi {
             let conf = root.join("Config/wifi.conf");
-            if !conf.is_file() || run.join("slotwifi.on").exists() {
-                return Wifi::Untouched;
+            if run.join("slotwifi.on").exists() {
+                return Wifi::AlreadyUp;
+            }
+            if !conf.is_file() {
+                return Wifi::Off;
             }
             let started = Command::new("/bin/sh")
                 .arg(root.join("System/slotlink.sh"))
@@ -1954,7 +2421,7 @@ mod runner {
                 .is_ok_and(|s| s.success());
             if !started {
                 eprintln!("slot: pico8: wifi did not start, Splore will be offline");
-                return Wifi::Untouched;
+                return Wifi::Off;
             }
             // udhcpc forks itself away once it has a lease or gives up on
             // the first try; PICO-8 starts meanwhile and Splore retries.
@@ -1984,14 +2451,15 @@ mod runner {
 
     /// Waits for PICO-8, reading the buttons it leaves alone. A MENU tap
     /// stops it under slot's in-game menu; holding MENU, or Exit Game, asks
-    /// it to quit. POWER turns the screen off and stops it until POWER
-    /// again. Closing the lid of a clamshell does the same until it opens.
+    /// it to quit, as slot being told to stop does. POWER turns the screen
+    /// off and stops it until POWER again. Closing the lid of a clamshell
+    /// does the same until it opens. Neither stops a PICO-8 quitting.
     /// The volume keys and the brightness shortcuts work as in slot, with
     /// slot's HUD over the game, when `shared` reaches the shim. The
     /// Screenshot shortcut keeps what is on screen with the cart's other
     /// screenshots.
     ///
-    /// Returns PICO-8's exit code, or `None` when `leave` let slot have the
+    /// Returns how PICO-8 exited, or `None` when `leave` let slot have the
     /// screen back while PICO-8 was still quitting.
     #[allow(clippy::too_many_arguments)]
     fn watch(
@@ -2005,7 +2473,7 @@ mod runner {
         overlay: &mut Option<Overlay>,
         seated: Option<Still>,
         leave: bool,
-    ) -> Option<i32> {
+    ) -> Option<ExitStatus> {
         let nodes: Vec<PathBuf> = keymap.pick_devices(Path::new(DEV), Path::new(SYS));
         let files: Vec<File> = nodes.iter().filter_map(|n| File::open(n).ok()).collect();
         for f in &files {
@@ -2068,7 +2536,7 @@ mod runner {
                     },
                     (_, None) => blank_screen(),
                 }
-                return Some(status.code().unwrap_or(-1));
+                return Some(status);
             }
             if let (Some(_), true) = (quitting, leave) {
                 if unsaved.is_some() {
@@ -2079,10 +2547,27 @@ mod runner {
             if let Some(at) = quitting {
                 if at.elapsed() > QUIT_GRACE {
                     eprintln!("slot: pico8: did not quit, killing it");
-                    let _ = child.kill();
+                    signal(sleep.pid, libc::SIGKILL);
                 }
             }
-            if let Some(shut) = hall.as_deref().and_then(read_hall) {
+            // slot told to stop: PICO-8 is asked to quit as from the menu,
+            // with the same grace, and slot stops once it has.
+            if quitting.is_none() && crate::crash::stopping() {
+                eprintln!("slot: pico8: slot told to stop, asking PICO-8 to quit");
+                for f in &files {
+                    grab(f, false);
+                }
+                match &seated {
+                    Some(s) => s.show(),
+                    None => blank_screen(),
+                }
+                ask_to_quit(sleep.pid);
+                quitting = Some(Instant::now());
+                continue;
+            }
+            // Sleeping now would stop a PICO-8 that is quitting until the
+            // grace is up and it is killed.
+            if let (Some(shut), None) = (hall.as_deref().and_then(read_hall), quitting) {
                 if let Some(shut) = lid.moved(shut) {
                     sleep.set(shut, platform);
                 }
@@ -2111,7 +2596,7 @@ mod runner {
                 };
                 for ev in buf[..read].chunks_exact(EVENT_BYTES).filter_map(decode) {
                     if ev.kind == EV_SW && ev.code == SW_LID {
-                        if let Some(shut) = lid.moved(ev.value != 0) {
+                        if let (Some(shut), None) = (lid.moved(ev.value != 0), quitting) {
                             sleep.set(shut, platform);
                         }
                         continue;
@@ -2122,8 +2607,10 @@ mod runner {
                     };
                     for raw in raws {
                         if raw == RawEvent::Down(Btn::Power) {
-                            let to = !sleep.asleep;
-                            sleep.set(to, platform);
+                            if quitting.is_none() {
+                                let to = !sleep.asleep;
+                                sleep.set(to, platform);
+                            }
                             continue;
                         }
                         actions.extend(gestures.feed(raw, now));
@@ -2206,7 +2693,7 @@ mod runner {
                             eprintln!("slot: pico8: menu: no screen, carrying on");
                             menu = Menu::default();
                             sleep.held = false;
-                            unsafe { libc::kill(sleep.pid, libc::SIGCONT) };
+                            signal(sleep.pid, libc::SIGCONT);
                             continue;
                         };
                         eprintln!("slot: pico8: menu");
@@ -2220,8 +2707,8 @@ mod runner {
                         o.set_status(platform.battery(), state.battery_display, &clock_text(state));
                         // PICO-8's own screen, for showing a change of look
                         // under the menu at once rather than on resuming.
-                        o.set_screen(shared.and_then(Shared::screen), state.shader_pico8);
-                        o.set_shader(state.shader_pico8);
+                        o.set_screen(shared.and_then(Shared::screen), state.pico8.shader);
+                        o.set_shader(state.pico8.shader);
                         let ready = asked.elapsed();
                         if let Some(row) = menu.row() {
                             o.show(row, &hidden);
@@ -2237,16 +2724,16 @@ mod runner {
                         }
                     }
                     Step::Shader(right) => {
-                        state.shader_pico8 =
-                            crate::pico8_menu::next_shader(state.shader_pico8, right);
-                        eprintln!("slot: pico8: menu: shader {}", state.shader_pico8.name());
+                        state.pico8.shader =
+                            crate::pico8_menu::next_shader(state.pico8.shader, right);
+                        eprintln!("slot: pico8: menu: shader {}", state.pico8.shader.name());
                         // The shim draws the new look as soon as PICO-8 carries on.
                         if let Some(s) = shared {
-                            s.set_shader(state.shader_pico8);
+                            s.set_shader(state.pico8.shader);
                         }
                         unsaved = Some(now);
                         if let (Some(o), Some(row)) = (overlay.as_mut(), menu.row()) {
-                            o.set_shader(state.shader_pico8);
+                            o.set_shader(state.pico8.shader);
                             o.draw(row, &hidden);
                         }
                     }
@@ -2267,7 +2754,7 @@ mod runner {
                         }
                         gestures.set_context(Context::Game);
                         sleep.held = false;
-                        unsafe { libc::kill(sleep.pid, libc::SIGCONT) };
+                        signal(sleep.pid, libc::SIGCONT);
                     }
                     Step::Quit => {
                         eprintln!("slot: pico8: back to slot, asked at {}", at());
@@ -2293,10 +2780,7 @@ mod runner {
                             (None, Some(s)) => s.show(),
                             (_, None) => blank_screen(),
                         }
-                        unsafe {
-                            libc::kill(sleep.pid, libc::SIGTERM);
-                            libc::kill(sleep.pid, libc::SIGCONT);
-                        }
+                        ask_to_quit(sleep.pid);
                         quitting = Some(Instant::now());
                         break;
                     }
@@ -2422,7 +2906,7 @@ mod runner {
     /// Stops PICO-8 and waits, briefly, until it has: its last frame must be
     /// on the screen before the framebuffer is copied.
     fn stop(pid: libc::pid_t) {
-        unsafe { libc::kill(pid, libc::SIGSTOP) };
+        signal(pid, libc::SIGSTOP);
         let stat = format!("/proc/{pid}/stat");
         for _ in 0..40 {
             let stopped = std::fs::read_to_string(&stat)
@@ -2482,13 +2966,13 @@ mod runner {
             eprintln!("slot: pico8: {}", if asleep { "sleep" } else { "wake" });
             match asleep {
                 true => {
-                    unsafe { libc::kill(self.pid, libc::SIGSTOP) };
+                    signal(self.pid, libc::SIGSTOP);
                     platform.set_backlight(0);
                 }
                 false => {
                     platform.set_backlight(self.backlight);
                     if !self.held {
-                        unsafe { libc::kill(self.pid, libc::SIGCONT) };
+                        signal(self.pid, libc::SIGCONT);
                     }
                 }
             }

@@ -1,0 +1,81 @@
+version: '3'
+
+# The fork's own tasks: the fake-08 core that plays PICO-8 carts, and what PICO-8 adds to the
+# SD2 trees and to a deploy. taskfile.yml includes this file as fork, so these run as fork:*,
+# and its dist and deploy tasks call fork:dist and fork:deploy:push where the fork adds to them.
+# Tasks of taskfile.yml are called from here with a leading colon, as :device:sh.
+
+vars:
+  FAKE08_COMMIT: 814991a2571ad3970e386cef48f3b148aa1c27b9
+  Z8LUA_COMMIT: e6928578d46b61fd5ea30cfcf547e855a30a0553
+  # Of the archives' tar, before gzip: GitHub has changed how it compresses them before.
+  FAKE08_SHA256: 41a0fe1ab4db49219ed54845539edce0bc99d5bb70353ee927f36b12a3f6573d
+  Z8LUA_SHA256: b91e41a10ed496a933710a717f270b4cea245573b21d68633e20c7d83b0159ae
+
+tasks:
+  core:fake08:
+    desc: >-
+      Build the aarch64 linux fake-08 core, which plays PICO-8 carts, from its pinned source
+      archive and the pinned archive of its Lua (a git submodule GitHub's archives leave out)
+    # Once a run: deploy:all calls fork:deploy:push, and so this, once a device.
+    run: once
+    status:
+      - test -f vendor/fake08_libretro.so
+      - test "$(cat vendor/fake08_libretro.so.meta 2>/dev/null)" = "$(sh cores/fake08/build.sh stamp {{.FAKE08_COMMIT}} {{.Z8LUA_COMMIT}})"
+    cmds:
+      - |
+        set -euo pipefail
+        mkdir -p vendor
+        rm -f vendor/fake08_libretro.so vendor/fake08_libretro.so.meta vendor/fake08-src.tar.gz vendor/z8lua-src.tar.gz
+        curl -fsSL -o vendor/fake08-src.tar.gz "https://github.com/jtothebell/fake-08/archive/{{.FAKE08_COMMIT}}.tar.gz"
+        curl -fsSL -o vendor/z8lua-src.tar.gz "https://github.com/jtothebell/z8lua/archive/{{.Z8LUA_COMMIT}}.tar.gz"
+        tar -tzf vendor/fake08-src.tar.gz | grep "^fake-08-{{.FAKE08_COMMIT}}/platform/libretro/Makefile$" > /dev/null
+        tar -tzf vendor/z8lua-src.tar.gz | grep "^z8lua-{{.Z8LUA_COMMIT}}/eris.c$" > /dev/null
+        for a in "fake08-src {{.FAKE08_SHA256}}" "z8lua-src {{.Z8LUA_SHA256}}"; do
+          got="$(gzip -dc "vendor/${a% *}.tar.gz" | shasum -a 256 | cut -d' ' -f1)"
+          [ "$got" = "${a#* }" ] || { echo "vendor/${a% *}.tar.gz is not the one pinned: its tar is $got" >&2; exit 1; }
+        done
+      - task: :device:sh
+        vars:
+          CMD: >-
+            sh cores/fake08/build.sh build {{.FAKE08_COMMIT}} {{.Z8LUA_COMMIT}}
+            vendor/fake08-src.tar.gz vendor/z8lua-src.tar.gz
+            target-device/fake08 vendor/fake08_libretro.so
+      - file vendor/fake08_libretro.so | grep -q aarch64
+      - 'echo "built vendor/fake08_libretro.so @ {{.FAKE08_COMMIT}}"'
+
+  core:fake08:update:
+    desc: Refetch fake-08's source archives and rebuild the core from them, even if it is current
+    cmds:
+      - >-
+        rm -f vendor/fake08_libretro.so vendor/fake08_libretro.so.meta vendor/fake08-src.tar.gz
+        vendor/z8lua-src.tar.gz
+      - task: core:fake08
+
+  dist:
+    desc: What PICO-8 adds to an SD2 tree at OUT, which dist:device and dist:device:ds build
+    internal: true
+    deps: [ core:fake08 ]
+    requires:
+      vars: [ OUT ]
+    cmds:
+      - cp card/BIOS/PICO-8/README.txt {{.OUT}}/BIOS/PICO-8/
+      - sh cores/pico8-sdl/build.sh {{.OUT}}/System/pico8_sdl.so
+      - file vendor/fake08_libretro.so | grep -q aarch64
+      - cp vendor/fake08_libretro.so {{.OUT}}/System/
+      - |
+        set -euo pipefail
+        cp vendor/fake08_libretro.so.meta "{{.OUT}}/System/licenses/fake-08-{{.FAKE08_COMMIT}}.meta"
+        for p in cores/fake08/*.patch; do
+          cp "$p" "{{.OUT}}/System/licenses/fake-08-$(basename "$p")"
+        done
+
+  deploy:push:
+    desc: Push the fake-08 core onto the device deploy:push pushes to, with ADB and SD as it has them
+    internal: true
+    deps: [ core:fake08 ]
+    requires:
+      vars: [ ADB, SD ]
+    cmds:
+      - file vendor/fake08_libretro.so | grep -q aarch64
+      - "{{.ADB}} push vendor/fake08_libretro.so '{{.SD}}/System/fake08_libretro.so'"

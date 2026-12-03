@@ -1,3 +1,6 @@
+// Renewing the window surface after another program drew into fb0, kept in a file of its own.
+mod renew;
+
 use std::ffi::{c_char, c_void, CString};
 
 use libloading::Library;
@@ -55,6 +58,7 @@ pub(crate) struct Egl {
     pub(crate) get_proc_address: GetProcAddress,
     pub(crate) get_error: GetError,
     pub(crate) terminate: Terminate,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(crate) destroy_surface: DestroySurface,
     pub(crate) lib: Library,
 }
@@ -217,7 +221,20 @@ impl FbdevSurface {
                 width: hint.0 as u16,
                 height: hint.1 as u16,
             });
-            let surface = window_surface(&egl, display, config, &mut window)?;
+            let native = &mut *window as *mut FbdevWindow as Ptr;
+            let mut surface =
+                (egl.create_window_surface)(display, config, native, std::ptr::null());
+            if surface.is_null() {
+                surface = (egl.create_window_surface)(
+                    display,
+                    config,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                );
+            }
+            if surface.is_null() {
+                return Err(egl.fail("eglCreateWindowSurface"));
+            }
             let context_attrs = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
             let context = (egl.create_context)(
                 display,
@@ -244,25 +261,6 @@ impl FbdevSurface {
                 window,
             })
         }
-    }
-}
-
-/// An EGL window surface on fb0, through `window` when the driver takes it.
-unsafe fn window_surface(
-    egl: &Egl,
-    display: Ptr,
-    config: Ptr,
-    window: &mut FbdevWindow,
-) -> Result<Ptr, GfxError> {
-    let native = window as *mut FbdevWindow as Ptr;
-    let mut surface = (egl.create_window_surface)(display, config, native, std::ptr::null());
-    if surface.is_null() {
-        surface =
-            (egl.create_window_surface)(display, config, std::ptr::null_mut(), std::ptr::null());
-    }
-    match surface.is_null() {
-        true => Err(egl.fail("eglCreateWindowSurface")),
-        false => Ok(surface),
     }
 }
 
@@ -310,18 +308,7 @@ impl Surface for FbdevSurface {
     /// would come out with that program's pixels in them. A new surface has
     /// no such memory and writes every tile.
     fn renew(&mut self) -> Result<(), GfxError> {
-        unsafe {
-            let none = std::ptr::null_mut();
-            (self.egl.make_current)(self.display, none, none, none);
-            (self.egl.destroy_surface)(self.display, self.surface);
-            self.surface = window_surface(&self.egl, self.display, self.config, &mut self.window)?;
-            if (self.egl.make_current)(self.display, self.surface, self.surface, self.context) == 0
-            {
-                return Err(self.egl.fail("eglMakeCurrent"));
-            }
-            (self.egl.swap_interval)(self.display, 1);
-        }
-        Ok(())
+        renew::renew(self)
     }
 }
 

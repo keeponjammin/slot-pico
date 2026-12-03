@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::atomic::atomic_write;
 use crate::core::Core;
 use crate::gb_palette::{GbColors, GbPalette};
+use crate::pico8_state::Pico8Settings;
 use crate::platform::Platform;
 use crate::zone::Zone;
 
@@ -335,10 +336,6 @@ pub fn bezel_for_scale(name: &str, scale: Scale) -> Option<String> {
 }
 
 impl Scale {
-    /// The sizes a PICO-8 picture comes in: whole multiples of its 128 pixels, or as tall
-    /// as the screen. There is no Game Boy Advance SP frame to match.
-    pub const PICO8: [Scale; 2] = [Scale::Integer, Scale::Fit];
-
     pub fn bezel_suffix(self) -> &'static str {
         match self {
             Scale::SpFrame => "_spscreen",
@@ -461,10 +458,6 @@ pub struct SlotState {
     pub shader_gba: Shader,
     pub shader_gb: Shader,
     pub shader_gbc: Shader,
-    /// PICO-8's own picture settings. PICO-8 is no Game Boy: it has no colour correction,
-    /// frame blending, bezels or overlays, and borrows none of the Game Boy's settings.
-    pub shader_pico8: Shader,
-    pub scale_pico8: Scale,
     pub resume_insert: bool,
     pub resume_power_on: bool,
     pub rewind: bool,
@@ -480,8 +473,6 @@ pub struct SlotState {
     pub wifi_off: bool,
     pub nickname: String,
     pub gb_core: Core,
-    /// The core PICO-8 carts play on unless one was picked for the cart itself.
-    pub pico8_core: Core,
     pub left_stick_dpad: bool,
     pub lid_off_min: Option<u8>,
     pub bezel_gba: BezelPick,
@@ -506,6 +497,7 @@ pub struct SlotState {
     pub shelf_cart: Option<Recent>,
     pub shelf_mode: ShelfMode,
     pub collection: Option<String>,
+    pub pico8: Pico8Settings,
     pub gba_video: bool,
     pub kid_mode: KidMode,
     pub kid_shelf: String,
@@ -605,16 +597,6 @@ impl Shader {
         Shader::Shimmerless,
         Shader::Transparent,
     ];
-    /// PICO-8 draws on no LCD of its own: its pixels stay sharp, gridded, or smoothed when
-    /// they are not scaled by a whole number.
-    pub const PICO8: [Shader; 6] = [
-        Shader::Off,
-        Shader::Grid,
-        Shader::Shimmerless,
-        Shader::Crt,
-        Shader::Glass,
-        Shader::Circuit,
-    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -686,8 +668,6 @@ impl Default for SlotState {
             shader_gba: Shader::Grid,
             shader_gb: Shader::Simpletex,
             shader_gbc: Shader::Simpletex,
-            shader_pico8: Shader::Off,
-            scale_pico8: Scale::Integer,
             resume_insert: true,
             resume_power_on: true,
             rewind: true,
@@ -703,7 +683,6 @@ impl Default for SlotState {
             wifi_off: false,
             nickname: String::new(),
             gb_core: Core::Gambatte,
-            pico8_core: Core::Fake08,
             left_stick_dpad: true,
             lid_off_min: None,
             bezel_gba: BezelPick::Ags102,
@@ -728,6 +707,7 @@ impl Default for SlotState {
             shelf_cart: None,
             shelf_mode: ShelfMode::All,
             collection: None,
+            pico8: Pico8Settings::default(),
             gba_video: false,
             kid_mode: KidMode::Off,
             kid_shelf: KID_SHELF_ALL.to_string(),
@@ -822,8 +802,6 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         s.colour_correction_gbc as u8
     ));
     text.push_str(&format!("shader_gbc={}\n", s.shader_gbc.name()));
-    text.push_str(&format!("shader_pico8={}\n", s.shader_pico8.name()));
-    text.push_str(&format!("scale_pico8={}\n", s.scale_pico8.name()));
     text.push_str(&format!("dim={}\n", s.dim));
     text.push_str(&format!("saturation={}\n", s.saturation));
     text.push_str(&format!("contrast={}\n", s.contrast));
@@ -839,7 +817,6 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         text.push_str(&format!("nickname={}\n", s.nickname));
     }
     text.push_str(&format!("gb_core={}\n", s.gb_core.as_str()));
-    text.push_str(&format!("pico8_core={}\n", s.pico8_core.as_str()));
     text.push_str(&format!("left_stick_dpad={}\n", s.left_stick_dpad as u8));
     text.push_str(&format!("resume_insert={}\n", s.resume_insert as u8));
     text.push_str(&format!("resume_power_on={}\n", s.resume_power_on as u8));
@@ -890,6 +867,7 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         "collection={}\n",
         s.collection.as_deref().unwrap_or("")
     ));
+    crate::pico8_state::write(&mut text, &s.pico8);
     text.push_str(&format!("gba_video={}\n", s.gba_video as u8));
     atomic_write(&state_path(root), text.as_bytes())?;
     write_list(root, RECENTS_FILE, &s.recents)?;
@@ -932,8 +910,6 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut shader_gba = None;
     let mut shader_gb = None;
     let mut shader_gbc = None;
-    let mut shader_pico8 = None;
-    let mut scale_pico8 = None;
     let mut auto_load = None;
     let mut resume_insert = None;
     let mut resume_power_on = None;
@@ -950,7 +926,6 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut wifi_off = None;
     let mut nickname = None;
     let mut gb_core = None;
-    let mut pico8_core = None;
     let mut left_stick_dpad = None;
     let mut lid_off_min = None;
     let mut bezel_gba = None;
@@ -975,11 +950,15 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut kid_mode = None;
     let mut kid_shelf = None;
     let mut collection = None;
+    let mut pico8 = crate::pico8_state::Reader::default();
     let mut gba_video = None;
     for line in text.lines().filter(|l| !l.is_empty()) {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
+        if pico8.read(key, value) {
+            continue;
+        }
         match key {
             "cart" => cart = Some(value.to_string()),
             "cart_platform" => cart_platform = platform_value(value),
@@ -1021,7 +1000,6 @@ fn parse(text: &str) -> Option<SlotState> {
             "wifi_off" => wifi_off = flag(value),
             "nickname" => nickname = Some(value.to_string()),
             "gb_core" => gb_core = Core::parse(value).filter(|c| c.runs(Platform::Gb)),
-            "pico8_core" => pico8_core = Core::parse(value).filter(|c| c.runs(Platform::Pico8)),
             "left_stick_dpad" => left_stick_dpad = flag(value),
             "lid_off_min" => lid_off_min = value.parse().ok().filter(|m| LID_OFF_MIN.contains(m)),
             "bezel_gba" => bezel_gba = Some(BezelPick::parse(value)),
@@ -1049,12 +1027,6 @@ fn parse(text: &str) -> Option<SlotState> {
             "gba_video" => gba_video = flag(value),
             "shader_gb" => shader_gb = Shader::parse(value).filter(|s| Shader::GB.contains(s)),
             "shader_gbc" => shader_gbc = Shader::parse(value).filter(|s| Shader::GB.contains(s)),
-            "shader_pico8" => {
-                shader_pico8 = Shader::parse(value).filter(|s| Shader::PICO8.contains(s))
-            }
-            "scale_pico8" => {
-                scale_pico8 = Scale::parse(value).filter(|s| Scale::PICO8.contains(s))
-            }
             _ => {}
         }
     }
@@ -1092,8 +1064,6 @@ fn parse(text: &str) -> Option<SlotState> {
         shader_gba: shader_gba.unwrap_or(fallback.shader_gba),
         shader_gb: shader_gb.unwrap_or(fallback.shader_gb),
         shader_gbc: shader_gbc.or(shader_gb).unwrap_or(fallback.shader_gbc),
-        shader_pico8: shader_pico8.unwrap_or(fallback.shader_pico8),
-        scale_pico8: scale_pico8.unwrap_or(fallback.scale_pico8),
         resume_insert: resume_insert
             .or(auto_load.map(|(insert, _)| insert))
             .unwrap_or(fallback.resume_insert),
@@ -1113,7 +1083,6 @@ fn parse(text: &str) -> Option<SlotState> {
         wifi_off: wifi_off.unwrap_or(fallback.wifi_off),
         nickname: nickname.unwrap_or_default(),
         gb_core: gb_core.unwrap_or(Core::Mgba),
-        pico8_core: pico8_core.unwrap_or(fallback.pico8_core),
         left_stick_dpad: left_stick_dpad.unwrap_or(fallback.left_stick_dpad),
         lid_off_min,
         bezel_gba: bezel_gba.unwrap_or(fallback.bezel_gba),
@@ -1140,6 +1109,7 @@ fn parse(text: &str) -> Option<SlotState> {
         kid_mode: kid_mode.unwrap_or(KidMode::Off),
         kid_shelf: kid_shelf.unwrap_or_else(|| KID_SHELF_ALL.to_string()),
         collection,
+        pico8: pico8.finish(),
         gba_video: gba_video.unwrap_or(false),
     })
 }

@@ -273,13 +273,20 @@ mod shared {
     }
 
     impl Shared {
+        /// Makes the file at `path` afresh. slot runs as root and the folder
+        /// is everyone's, so a link left there is not followed: it is taken
+        /// away and the file made in its place.
         pub fn create(path: &Path) -> std::io::Result<Shared> {
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(path)?;
+            let file = match open_own(path) {
+                Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+                    std::fs::remove_file(path)?;
+                    open_own(path)?
+                }
+                opened => opened?,
+            };
+            if !file.metadata()?.is_file() {
+                return Err(std::io::Error::other("not a plain file"));
+            }
             file.set_len(LEN as u64)?;
             let base = unsafe {
                 libc::mmap(
@@ -383,5 +390,18 @@ mod shared {
             unsafe { libc::munmap(self.base as *mut libc::c_void, LEN) };
             let _ = std::fs::remove_file(&self.path);
         }
+    }
+
+    /// Opens `path` to write, made if need be and emptied, never through a
+    /// link, nor left open in what slot starts.
+    fn open_own(path: &Path) -> std::io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
     }
 }

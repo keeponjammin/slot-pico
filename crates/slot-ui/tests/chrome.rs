@@ -50,6 +50,39 @@ fn floppy() -> Cart {
     }
 }
 
+#[test]
+fn a_floppy_goes_in_as_a_cart_does() {
+    let lip = OUT_H as f32 - MOUTH_H;
+    let lands = |c: &Cart| {
+        (0..=400)
+            .map(|s| s as f32 / 400.0)
+            .find(|t| {
+                let q = cart_quad(c, *t);
+                q.y + q.h >= lip
+            })
+            .expect("it reaches the lip")
+    };
+    let f = floppy();
+    assert!(
+        (lands(&f) - lands(&cart())).abs() < 0.01,
+        "a floppy lands on the lip when a cart does"
+    );
+    let foot = |t: f32| {
+        let q = cart_quad(&f, t);
+        q.y + q.h
+    };
+    assert!(foot(0.9) > lip + 40.0, "it is well into the slot by the end");
+    // Upright all the way, the label up: no turn.
+    for s in 0..=10 {
+        let out = chrome(&f, 0.1 * s as f32);
+        assert!(
+            !out.iter().any(|d| matches!(d, Draw::Turned { .. })),
+            "turned at seat {}",
+            0.1 * s as f32
+        );
+    }
+}
+
 fn both() -> [(&'static str, Cart); 2] {
     [("the GBA cart", cart()), ("the Game Boy pak", pak())]
 }
@@ -763,38 +796,5 @@ fn a_clear_carts_board_goes_into_the_slot_and_comes_out_with_it() {
                 "{name} at {seat}: the face is not under the slot front"
             );
         }
-    }
-}
-
-#[test]
-fn a_floppy_goes_in_as_a_cart_does() {
-    let lip = OUT_H as f32 - MOUTH_H;
-    let lands = |c: &Cart| {
-        (0..=400)
-            .map(|s| s as f32 / 400.0)
-            .find(|t| {
-                let q = cart_quad(c, *t);
-                q.y + q.h >= lip
-            })
-            .expect("it reaches the lip")
-    };
-    let f = floppy();
-    assert!(
-        (lands(&f) - lands(&cart())).abs() < 0.01,
-        "a floppy lands on the lip when a cart does"
-    );
-    let foot = |t: f32| {
-        let q = cart_quad(&f, t);
-        q.y + q.h
-    };
-    assert!(foot(0.9) > lip + 40.0, "it is well into the slot by the end");
-    // Upright all the way, the label up: no turn.
-    for s in 0..=10 {
-        let out = chrome(&f, 0.1 * s as f32);
-        assert!(
-            !out.iter().any(|d| matches!(d, Draw::Turned { .. })),
-            "turned at seat {}",
-            0.1 * s as f32
-        );
     }
 }

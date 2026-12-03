@@ -123,9 +123,8 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::SCREEN.map(QuickRow::label),
-        ["General", "Game Boy Advance", "Game Boy Color", "Game Boy", "PICO-8"]
+        ["General", "Game Boy Advance", "Game Boy Color", "Game Boy"]
     );
-    assert_eq!(QuickRow::SCREEN_PICO8.map(QuickRow::label), ["Shader", "Scale"]);
     assert_eq!(
         QuickRow::SCREEN_GENERAL.map(QuickRow::label),
         ["Brightness", "Blue Light", "Saturation", "Contrast"]
@@ -175,11 +174,14 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "Rumble",
             "Left Stick as D-Pad",
             "Resume on Insert",
-            "Resume on Power On",
-            "PICO-8 Core"
+            "Resume on Power On"
         ]
     );
-    let opens: Vec<QuickRow> = QuickRow::ALL.into_iter().filter(|r| r.opens()).collect();
+    // The fork's own rows are checked in fork_menus.rs.
+    let opens: Vec<QuickRow> = QuickRow::ALL
+        .into_iter()
+        .filter(|r| r.opens() && !r.is_fork())
+        .collect();
     assert_eq!(
         opens,
         [
@@ -223,8 +225,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::RommPort,
             QuickRow::RommPair,
             QuickRow::RommDisconnect,
-            QuickRow::System,
-            QuickRow::ScreenPico8
+            QuickRow::System
         ]
     );
     for page in [
@@ -244,7 +245,8 @@ fn the_rows_run_in_the_order_the_user_chose() {
         &QuickRow::SCREEN_GB[..],
     ] {
         for &row in page {
-            assert_eq!(row.page(), page, "{row:?}");
+            // The fork adds its own rows after upstream's: fork_menus.rs checks them.
+            assert_eq!(&row.page()[..page.len()], page, "{row:?}");
         }
     }
 }
@@ -268,7 +270,11 @@ fn a_hidden_row_is_stepped_over_and_takes_no_place() {
 #[test]
 fn the_values_read_as_the_menu_prints_them() {
     assert_eq!(
-        QuickValue::ALL.map(QuickValue::text),
+        QuickValue::ALL
+            .into_iter()
+            .filter(|v| !v.is_fork())
+            .map(QuickValue::text)
+            .collect::<Vec<_>>(),
         [
             "1.5×",
             "2×",
@@ -282,10 +288,6 @@ fn the_values_read_as_the_menu_prints_them() {
             "Dot",
             "Simpletex",
             "Shimmerless",
-            "CRT",
-            "Transparent",
-            "Glass",
-            "Circuit",
             "Dark",
             "Light",
             "Show",
@@ -331,8 +333,6 @@ fn the_values_read_as_the_menu_prints_them() {
             "Both",
             "Icon",
             "Percentage",
-            "fake-08",
-            "PICO-8",
         ]
     );
     assert_eq!(QuickValue::flag(true), QuickValue::On);
