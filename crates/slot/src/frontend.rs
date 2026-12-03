@@ -1,3 +1,7 @@
+// What PICO-8 and ports add to the frontend, kept in files of their own.
+mod faces;
+mod hand_off;
+
 use std::time::{Duration, Instant};
 
 use slot_gfx::{Compositor, Draw, TexId, OUT_H, OUT_W};
@@ -46,9 +50,7 @@ pub struct Frontend {
     last: Instant,
     draws: Vec<Draw>,
     picture: Option<Picture>,
-    /// The boot screen's texture, and which one is in it.
-    boot_tex: Option<TexId>,
-    boot_sent: Option<u64>,
+    boot: hand_off::BootFace,
     ds: crate::ds_view::DsView,
     polaroid_texes: Vec<TexId>,
     title_tex: Option<TexId>,
@@ -633,8 +635,7 @@ impl Frontend {
             last: now,
             draws: Vec::new(),
             picture: None,
-            boot_tex: None,
-            boot_sent: None,
+            boot: Default::default(),
             ds: Default::default(),
             polaroid_texes: Vec::new(),
             title_tex: None,
@@ -810,30 +811,7 @@ impl Frontend {
         self.session
             .app_mut()
             .set_gb_cart_backings(notched, rounded);
-        let shadow = slot_ui::shape_shadow(slot_ui::CartShape::Pico8);
-        let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
-        self.session.app_mut().set_pico8_cart_shadow(id);
-        let board = slot_ui::cart_backing(slot_ui::CartShape::Pico8);
-        let id = compositor.create_texture(board.w, board.h, &board.rgba);
-        self.session.app_mut().set_pico8_cart_backing(id);
-        let shadow = slot_ui::shape_shadow(slot_ui::CartShape::Floppy);
-        let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
-        self.session.app_mut().set_floppy_shadow(id);
-        let disk = slot_ui::cart_backing(slot_ui::CartShape::Floppy);
-        let id = compositor.create_texture(disk.w, disk.h, &disk.rgba);
-        self.session.app_mut().set_floppy_backing(id);
-        let shutter = slot_ui::floppy_shutter_face();
-        let id = compositor.create_texture(shutter.w, shutter.h, &shutter.rgba);
-        self.session.app_mut().set_floppy_shutter(id);
-        let fetch = slot_ui::floppy_fetch_faces();
-        let mut up = |f: &slot_ui::CartFace| compositor.create_texture(f.w, f.h, &f.rgba);
-        let tex = slot_ui::FloppyFetchTex {
-            matte: up(&fetch.matte),
-            inner: up(&fetch.inner),
-            hub: up(&fetch.hub),
-            head: up(&fetch.head),
-        };
-        self.session.app_mut().set_floppy_fetch(tex);
+        self.place_pico8_ports_faces(compositor);
         let slot = {
             let mut upload =
                 |bytes: &[u8]| compositor.create_texture(slot_ui::SLOT_W, slot_ui::SLOT_H, bytes);
@@ -1039,9 +1017,7 @@ impl Frontend {
         let gb_sockets = faces.gb_sockets.into_iter().map(&mut cart).collect();
         let gb_chips = faces.gb_chips.into_iter().map(&mut cart).collect();
         let gb_blank = cart(faces.gb_blank_chip);
-        let pico8_sockets = faces.pico8_sockets.into_iter().map(&mut cart).collect();
-        let pico8_chips = faces.pico8_chips.into_iter().map(&mut cart).collect();
-        let pico8_blank = cart(faces.pico8_blank_chip);
+        let (pico8_sockets, pico8_chips, pico8_blank) = faces.pico8_parts.place(&mut cart);
         let shadow = cart(faces.chip_shadow);
         let mut up = |f: UndoFace| (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h);
         let lines = faces.shutdown.into_iter().map(&mut up).collect();
@@ -1280,41 +1256,6 @@ impl Frontend {
     fn picture_is(&mut self, picture: Picture, compositor: &mut Compositor) {
         if self.picture.replace(picture) != Some(picture) {
             compositor.cut_frame_blend();
-        }
-    }
-
-    fn upload_game(&mut self, compositor: &mut Compositor) {
-        if self.session.app().panel_still().is_some() {
-            self.picture_is(Picture::Blank, compositor);
-            if let Some(still) = self.session.app().panel_still() {
-                compositor.upload_game(still);
-            }
-        } else if let Some([r, g, b]) = self.session.app().blank_panel() {
-            self.picture_is(Picture::Blank, compositor);
-            let px = (slot_gfx::SRC_W * slot_gfx::SRC_H) as usize;
-            compositor.upload_game(&[b, g, r, 0xff].repeat(px));
-        } else if let Some(frame) = (!crate::ds_view::seated(&self.session))
-            .then(|| self.session.frame())
-            .flatten()
-        {
-            let launch = self.session.launches();
-            self.picture_is(Picture::Game(launch, frame.cut()), compositor);
-            compositor.upload_game(&frame);
-            crate::latency::taken();
-        }
-    }
-
-    /// Puts each boot screen in its texture once, and tells the app which.
-    fn sync_boot_screen(&mut self, compositor: &mut Compositor) {
-        let mut uploaded = None;
-        if let Some((id, rgba, w, h)) = self.session.app().boot_screen() {
-            if self.boot_sent != Some(id) {
-                uploaded = Some((id, upload_rgba(compositor, &mut self.boot_tex, w, h, rgba)));
-            }
-        }
-        if let Some((id, tex)) = uploaded {
-            self.boot_sent = Some(id);
-            self.session.app_mut().set_boot_face(id, tex);
         }
     }
 
@@ -1674,36 +1615,6 @@ impl Frontend {
         self.stop();
     }
 
-    /// What slot is handing the device to, now that the seated cart is held
-    /// in the slot. slot's sound is let go meanwhile: the device takes a
-    /// quarter of a second to close, and PICO-8 wants it a second later.
-    pub fn take_hand_off(&mut self) -> Option<crate::outside::Outside> {
-        let launch = self.session.app_mut().take_hand_off()?;
-        self.session.close_audio_soon();
-        Some(launch)
-    }
-
-    /// The device is slot's again. The presses made while it was not are
-    /// dropped, though slot learns which buttons are still down, and time
-    /// picks up from now rather than jumping over the game.
-    pub fn back_from_outside(&mut self, input: &mut dyn InputSource) {
-        let stale = input.poll(self.now());
-        self.session.observe(stale);
-        self.session.reopen_audio();
-        self.last = Instant::now();
-        self.session.app_mut().back_from_outside();
-    }
-
-    /// Whether the program slot handed the device to is still quitting.
-    pub fn set_outside_quitting(&mut self, quitting: bool) {
-        self.session.app_mut().set_outside_quitting(quitting);
-    }
-
-    /// Hands off by exiting, for a frontend that cannot run the program.
-    pub fn hand_off_by_relaunch(&mut self, outside: &crate::outside::Outside) {
-        self.session.app_mut().hand_off_by_relaunch(outside);
-    }
-
     pub fn repairing(&self) -> bool {
         self.session.app().ready_to_repair()
     }
@@ -1764,9 +1675,7 @@ struct UiFaces {
     gb_sockets: Vec<CartFace>,
     gb_chips: Vec<CartFace>,
     gb_blank_chip: CartFace,
-    pico8_sockets: Vec<CartFace>,
-    pico8_chips: Vec<CartFace>,
-    pico8_blank_chip: CartFace,
+    pico8_parts: faces::Pico8Parts,
     chip_shadow: CartFace,
     core_legend: Vec<UndoFace>,
     core_legend_light: Vec<UndoFace>,
@@ -1844,15 +1753,7 @@ impl UiFaces {
                 .map(|c| slot_ui::gb_chip_face(Some(*c)))
                 .collect(),
             gb_blank_chip: slot_ui::gb_chip_face(None),
-            pico8_sockets: slot_store::Core::ALL
-                .iter()
-                .map(|c| slot_ui::pico8_socket_face(*c))
-                .collect(),
-            pico8_chips: slot_store::Core::ALL
-                .iter()
-                .map(|c| slot_ui::pico8_chip_face(Some(*c)))
-                .collect(),
-            pico8_blank_chip: slot_ui::pico8_chip_face(None),
+            pico8_parts: faces::Pico8Parts::make(),
             chip_shadow: chip_shadow_face(),
             core_legend: core_button_legends(footer_ink(false)),
             core_legend_light: core_button_legends(footer_ink(true)),
