@@ -236,6 +236,7 @@ pub mod layout {
     pub const SHADER_SHIMMERLESS: u32 = 3;
     pub const SHADER_GLASS: u32 = 4;
     pub const SHADER_CIRCUIT: u32 = 5;
+    pub const SHADER_TUBE: u32 = 6;
     /// Written by the shim: 0 until it has put PICO-8's screen at
     /// `SCREEN_AT`, odd while it does.
     pub const W_SCREEN_SEQ: usize = 10;
@@ -251,6 +252,7 @@ pub mod layout {
             slot_store::Shader::Shimmerless => SHADER_SHIMMERLESS,
             slot_store::Shader::Glass => SHADER_GLASS,
             slot_store::Shader::Circuit => SHADER_CIRCUIT,
+            slot_store::Shader::Tube => SHADER_TUBE,
             _ => SHADER_OFF,
         }
     }

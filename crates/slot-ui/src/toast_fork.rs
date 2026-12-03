@@ -9,11 +9,12 @@ use slot_store::GbColors;
 
 impl Toast {
     /// The fork's banners, in the order their faces are uploaded.
-    pub(super) const FORK: [Toast; 8] = [
+    pub(super) const FORK: [Toast; 9] = [
         Toast::ShaderCrt,
         Toast::ShaderTransparent,
         Toast::ShaderGlass,
         Toast::ShaderCircuit,
+        Toast::ShaderTube,
         Toast::PortsFetching,
         Toast::PortsReady,
         Toast::PortsFetchFailed,

@@ -34,11 +34,12 @@ Releases follow slot's version with a number added: 1.16.0.7, for example, is sl
 - **Splore.** With your own PICO-8 on the card, a Splore cart shows up on the shelf. It opens PICO-8's browser for the
   [Lexaloffle BBS](https://www.lexaloffle.com/bbs/?cat=7) over the Wi-Fi you saved in slot. Every cart you favourite
   there lands on your shelf when you leave, where it also plays on fake-08.
-- **PICO-8's shaders.** Grid, Shimmerless, CRT, Glass and Circuit, on fake-08 and on your own PICO-8 alike. CRT gives
-  every row a soft scanline and bright pixels a glow. Glass turns black into clear glass over a dark board, with every
-  pixel floating above it and casting a soft shadow. Circuit is the look of l'indecis's Short Circuit, used with their
-  permission: a reddish halo, a short afterglow and punchy colours. Pick one under Settings → Screen → PICO-8, or from
-  the menu while you play.
+- **PICO-8's shaders.** Grid, Shimmerless, CRT, Glass, Circuit and Tube, on fake-08 and on your own PICO-8 alike. CRT
+  gives every row a soft scanline and bright pixels a glow. Glass turns black into clear glass over a dark board, with
+  every pixel floating above it and casting a soft shadow. Circuit is the look of l'indecis's Short Circuit, used with
+  their permission: a reddish halo, a short afterglow and punchy colours. Tube is the CRT of Super Win the Game, after
+  J. Kyle Pittman's free CRTSim: colour fringes, a phosphor mask and gently curved glass. Pick one under Settings →
+  Screen → PICO-8, or from the menu while you play.
 - **One set of saves.** Game saves, like high scores, live in `Saves/PICO8/cdata/` for both cores, so a game you
   started on fake-08 carries on on PICO-8 and back.
 

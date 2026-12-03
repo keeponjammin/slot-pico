@@ -5058,6 +5058,8 @@ impl App {
             Shader::Glass => ScreenEffect::Glass,
             // And this one.
             Shader::Circuit => ScreenEffect::Circuit,
+            // And this one.
+            Shader::Tube => ScreenEffect::Tube,
         }
     }
 
@@ -7137,6 +7139,7 @@ impl App {
             Shader::Transparent => Toast::ShaderTransparent,
             Shader::Glass => Toast::ShaderGlass,
             Shader::Circuit => Toast::ShaderCircuit,
+            Shader::Tube => Toast::ShaderTube,
         };
         self.persist();
         self.hud.toast(said, self.now());
@@ -16424,6 +16427,7 @@ fn shader_value(shader: Shader) -> QuickValue {
         Shader::Transparent => QuickValue::Transparent,
         Shader::Glass => QuickValue::Glass,
         Shader::Circuit => QuickValue::Circuit,
+        Shader::Tube => QuickValue::Tube,
     }
 }
 
