@@ -2738,6 +2738,7 @@ impl App {
         if self.single_cart() {
             hidden.push(QuickRow::ExitGame);
         }
+        self.hide_pico8_rows_in_game(&mut hidden);
         if self.playing_platform().hardware() != Platform::Gba {
             hidden.extend([QuickRow::GameL, QuickRow::GameR]);
         }
@@ -2775,7 +2776,6 @@ impl App {
         if !matches!(offer, Some(PendingUndo::Reset { .. })) || !self.may_load_state() {
             hidden.push(QuickRow::UndoReset);
         }
-        self.hide_pico8_rows_in_game(&mut hidden);
         hidden
     }
 

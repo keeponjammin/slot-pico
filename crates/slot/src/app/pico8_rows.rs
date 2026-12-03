@@ -18,7 +18,7 @@ impl App {
     /// The in-game rows a PICO-8 cart has no use for.
     pub(super) fn hide_pico8_rows_in_game(&self, hidden: &mut Vec<QuickRow>) {
         // The default PICO-8 core is for carts yet to go in, so it waits for the shelf's settings.
-        hidden.push(QuickRow::Pico8Core);
+        hidden.insert(0, QuickRow::Pico8Core);
         if self.playing_platform() == Platform::Pico8 {
             hidden.extend([
                 QuickRow::Bezel,
