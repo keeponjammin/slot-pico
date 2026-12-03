@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// How long a screen takes to power off, for PICO-8's own menu to power off as slot does.
+pub(crate) const POWER_OFF_S: f32 = super::POWER_OFF_S;
+
 /// The app's state for PICO-8 carts and ports: the hand-off to a program of slot's own, the
 /// boot screen shown meanwhile, the ports runtime coming in and the faces they wear.
 #[derive(Default)]

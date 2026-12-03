@@ -602,7 +602,7 @@ mod screen {
         let mut frame = vec![0u8; under.rows.len()];
         let began = std::time::Instant::now();
         loop {
-            let k = (began.elapsed().as_secs_f32() / crate::app::POWER_OFF_S).min(1.0);
+            let k = (began.elapsed().as_secs_f32() / crate::app::fork::POWER_OFF_S).min(1.0);
             let power = 1.0 - k;
             if power <= 0.0 {
                 break;

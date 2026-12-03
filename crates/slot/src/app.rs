@@ -1,6 +1,6 @@
 // What PICO-8 and ports add to the app, kept in files of their own.
 mod faces;
-mod fork;
+pub(crate) mod fork;
 mod hand_off;
 mod pico8_rows;
 mod ports_fetch;
@@ -87,7 +87,7 @@ const DS_CLICK_GAP_S: f32 = 0.53;
 
 pub const POWER_ON_S: f32 = 0.22;
 
-pub(crate) const POWER_OFF_S: f32 = 0.16;
+const POWER_OFF_S: f32 = 0.16;
 
 const FOOTER_SLIDE_S: f32 = POWER_ON_S;
 const GIFT_REACH: i32 = 4;
@@ -3331,9 +3331,7 @@ impl App {
         dim: (TexId, u32, u32),
         lit: (TexId, u32, u32),
     ) {
-        if let Some(at) = bezel_slot(platform) {
-            self.quick_bezel_faces[at] = Some([dim, lit]);
-        }
+        self.quick_bezel_faces[bezel_slot(platform)] = Some([dim, lit]);
     }
 
     pub fn bezel_files(&self, platform: Platform) -> Vec<String> {
@@ -3364,33 +3362,28 @@ impl App {
         choices
     }
 
-    fn bezel_pick(&mut self, platform: Platform) -> Option<&mut BezelPick> {
+    fn bezel_pick(&mut self, platform: Platform) -> &mut BezelPick {
         match platform {
-            Platform::Gba | Platform::Gbav => Some(&mut self.state.bezel_gba),
+            Platform::Gba | Platform::Gbav => &mut self.state.bezel_gba,
             #[cfg(feature = "nds")]
-            Platform::Nds => Some(&mut self.state.bezel_gba),
-            Platform::Gb => Some(&mut self.state.bezel_gb),
-            Platform::Gbc => Some(&mut self.state.bezel_gbc),
-            Platform::Pico8 => None,
-            Platform::Ports => None,
+            Platform::Nds => &mut self.state.bezel_gba,
+            Platform::Gb => &mut self.state.bezel_gb,
+            Platform::Gbc => &mut self.state.bezel_gbc,
+            Platform::Pico8 | Platform::Ports => unreachable!("{platform:?} has no bezels"),
         }
     }
 
     pub fn resolved_bezel(&self, platform: Platform) -> BezelPick {
-        // PICO-8's square screen has nothing made to go around it, on fake-08 or on the owner's
-        // own PICO-8, which draws its whole screen itself, even while its screen powers on.
-        if platform == Platform::Pico8 {
-            return BezelPick::None;
-        }
         let pick = match platform {
             Platform::Gba | Platform::Gbav => &self.state.bezel_gba,
             #[cfg(feature = "nds")]
             Platform::Nds => &self.state.bezel_gba,
             Platform::Gb => &self.state.bezel_gb,
             Platform::Gbc => &self.state.bezel_gbc,
-            Platform::Pico8 => return BezelPick::None,
-            // A port draws the whole panel itself.
-            Platform::Ports => return BezelPick::None,
+            // PICO-8's square screen has nothing made to go around it, on fake-08 or on the
+            // owner's own PICO-8, which draws its whole screen itself, even while its screen
+            // powers on; and a port draws the whole panel itself.
+            Platform::Pico8 | Platform::Ports => return BezelPick::None,
         };
         let choices = self.bezel_choices(platform);
         if choices.contains(pick) {
@@ -3453,17 +3446,13 @@ impl App {
     }
 
     pub fn resolved_overlay(&self, platform: Platform) -> Option<slot_store::OverlayEntry> {
-        if platform == Platform::Pico8 {
-            return None;
-        }
         let pick = match platform {
             Platform::Gba | Platform::Gbav => &self.state.overlay_gba,
             #[cfg(feature = "nds")]
             Platform::Nds => &self.state.overlay_nds,
             Platform::Gb => &self.state.overlay_gb,
             Platform::Gbc => &self.state.overlay_gbc,
-            Platform::Pico8 => return None,
-            Platform::Ports => return None,
+            Platform::Pico8 | Platform::Ports => return None,
         };
         let name = pick.as_deref()?;
         self.overlay_entries(platform)
@@ -3486,7 +3475,12 @@ impl App {
         let now = self.resolved_overlay(platform).map(|e| e.name);
         let at = choices.iter().position(|c| *c == now).unwrap_or(0);
         let n = choices.len();
-        let to = choices[if right { (at + 1) % n } else { (at + n - 1) % n }].clone();
+        let to = choices[if right {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        }]
+        .clone();
         if let Some(pick) = self.overlay_pick(platform) {
             *pick = to;
         }
@@ -3498,9 +3492,7 @@ impl App {
         dim: (TexId, u32, u32),
         lit: (TexId, u32, u32),
     ) {
-        if let Some(at) = overlay_slot(platform) {
-            self.quick_overlay_faces[at] = Some([dim, lit]);
-        }
+        self.quick_overlay_faces[overlay_slot(platform)] = Some([dim, lit]);
     }
 
     fn cycle_bezel(&mut self, platform: Platform, right: bool) {
@@ -3508,23 +3500,12 @@ impl App {
         let key = self.resolved_bezel(platform).key();
         let at = choices.iter().position(|c| c.key() == key).unwrap_or(0);
         let n = choices.len();
-        let to = choices[if right {
+        *self.bezel_pick(platform) = choices[if right {
             (at + 1) % n
         } else {
             (at + n - 1) % n
         }]
         .clone();
-        if let Some(pick) = self.bezel_pick(platform) {
-            *pick = to;
-        }
-    }
-
-    fn bezel_faces(&self, platform: Platform) -> Option<[(TexId, u32, u32); 2]> {
-        bezel_slot(platform).and_then(|at| self.quick_bezel_faces[at])
-    }
-
-    fn overlay_faces(&self, platform: Platform) -> Option<[(TexId, u32, u32); 2]> {
-        overlay_slot(platform).and_then(|at| self.quick_overlay_faces[at])
     }
 
     pub fn sp_frame(&self) -> bool {
@@ -3929,9 +3910,10 @@ impl App {
         }
     }
 
-    pub fn set_gb_cart_shadow(&mut self, shell: GbShell, face: TexId) {
+    pub fn set_gb_cart_shadows(&mut self, notched: TexId, rounded: TexId) {
         for (_, shelf) in &mut self.shelves {
-            shelf.set_gb_shadow(shell, face);
+            shelf.set_gb_shadow(GbShell::Notched, notched);
+            shelf.set_gb_shadow(GbShell::Rounded, rounded);
         }
     }
 
@@ -3941,9 +3923,10 @@ impl App {
         }
     }
 
-    pub fn set_gb_cart_backing(&mut self, shell: GbShell, face: TexId) {
+    pub fn set_gb_cart_backings(&mut self, notched: TexId, rounded: TexId) {
         for (_, shelf) in &mut self.shelves {
-            shelf.set_gb_backing(shell, face);
+            shelf.set_gb_backing(GbShell::Notched, notched);
+            shelf.set_gb_backing(GbShell::Rounded, rounded);
         }
     }
 
@@ -7497,7 +7480,7 @@ impl App {
         }
         let mut touched = false;
         let at = self.shelf_at;
-        let fly = self.fly_rates();
+        let fly = self.ds_fly_rates();
         let hold = self.seated_hold_rate();
         let clicks = self.cart_clicks();
         let held = self.fork.outside_quitting;
@@ -8229,11 +8212,11 @@ impl App {
         }
     }
 
-    fn fly_rates(&self) -> (f32, f32) {
-        if self.two_panels && self.ds_seated() {
-            return (SEATED_AT / DS_INSERT_FLY_S, EJECT_S / DS_EJECT_FLY_S);
+    fn ds_fly_rates(&self) -> (f32, f32) {
+        match self.two_panels && self.ds_seated() {
+            true => (SEATED_AT / DS_INSERT_FLY_S, EJECT_S / DS_EJECT_FLY_S),
+            false => (1.0, 1.0),
         }
-        (1.0, 1.0)
     }
 
     fn cart_clicks(&self) -> (Sfx, Sfx, f32) {
@@ -16558,29 +16541,25 @@ struct OverlayScan {
     entries: Vec<slot_store::OverlayEntry>,
 }
 
-/// Where a system's overlay label is kept. PICO-8 has no overlays.
-pub fn overlay_slot(platform: Platform) -> Option<usize> {
+pub fn overlay_slot(platform: Platform) -> usize {
     match platform {
-        Platform::Gba | Platform::Gbav => Some(0),
-        Platform::Gb => Some(1),
-        Platform::Gbc => Some(2),
+        Platform::Gba | Platform::Gbav => 0,
+        Platform::Gb => 1,
+        Platform::Gbc => 2,
         #[cfg(feature = "nds")]
-        Platform::Nds => Some(3),
-        Platform::Pico8 => None,
-        Platform::Ports => None,
+        Platform::Nds => 3,
+        Platform::Pico8 | Platform::Ports => unreachable!("{platform:?} has no overlays"),
     }
 }
 
-/// Where a system's bezel label is kept. PICO-8 has no bezels.
-fn bezel_slot(platform: Platform) -> Option<usize> {
+fn bezel_slot(platform: Platform) -> usize {
     match platform {
-        Platform::Gba | Platform::Gbav => Some(0),
+        Platform::Gba | Platform::Gbav => 0,
         #[cfg(feature = "nds")]
-        Platform::Nds => Some(0),
-        Platform::Gb => Some(1),
-        Platform::Gbc => Some(2),
-        Platform::Pico8 => None,
-        Platform::Ports => None,
+        Platform::Nds => 0,
+        Platform::Gb => 1,
+        Platform::Gbc => 2,
+        Platform::Pico8 | Platform::Ports => unreachable!("{platform:?} has no bezels"),
     }
 }
 

@@ -4,6 +4,13 @@
 use super::*;
 
 impl App {
+    /// One Game Boy shell's shadow, for a frontend that makes them one at a time.
+    pub fn set_gb_cart_shadow(&mut self, shell: GbShell, face: TexId) {
+        for (_, shelf) in &mut self.shelves {
+            shelf.set_gb_shadow(shell, face);
+        }
+    }
+
     pub fn set_pico8_cart_shadow(&mut self, face: TexId) {
         for (_, shelf) in &mut self.shelves {
             shelf.set_pico8_shadow(face);
@@ -50,5 +57,21 @@ impl App {
         self.fork.core_pico8_socket_faces = sockets;
         self.fork.core_pico8_chip_faces = chips;
         self.fork.core_pico8_blank_chip_face = Some(blank);
+    }
+
+    /// The quick menu's label for `platform`'s bezel: PICO-8 and ports have none.
+    pub(super) fn bezel_faces(&self, platform: Platform) -> Option<[(TexId, u32, u32); 2]> {
+        match platform {
+            Platform::Pico8 | Platform::Ports => None,
+            _ => self.quick_bezel_faces[bezel_slot(platform)],
+        }
+    }
+
+    /// The quick menu's label for `platform`'s overlay: PICO-8 and ports have none.
+    pub(super) fn overlay_faces(&self, platform: Platform) -> Option<[(TexId, u32, u32); 2]> {
+        match platform {
+            Platform::Pico8 | Platform::Ports => None,
+            _ => self.quick_overlay_faces[overlay_slot(platform)],
+        }
     }
 }

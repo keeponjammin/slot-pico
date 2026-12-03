@@ -795,22 +795,24 @@ impl Frontend {
         let shadow = cart_shadow();
         let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
         self.session.app_mut().set_cart_shadow(id);
-        for shell in GbShell::ALL {
-            let shadow = gb_cart_shadow(shell);
-            let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
-            self.session.app_mut().set_gb_cart_shadow(shell, id);
-        }
-        let shadow = slot_ui::shape_shadow(slot_ui::CartShape::Pico8);
-        let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
-        self.session.app_mut().set_pico8_cart_shadow(id);
+        let notched = gb_cart_shadow(GbShell::Notched);
+        let notched = compositor.create_texture(notched.w, notched.h, &notched.rgba);
+        let rounded = gb_cart_shadow(GbShell::Rounded);
+        let rounded = compositor.create_texture(rounded.w, rounded.h, &rounded.rgba);
+        self.session.app_mut().set_gb_cart_shadows(notched, rounded);
         let board = slot_ui::cart_backing(slot_ui::CartShape::Gba);
         let board = compositor.create_texture(board.w, board.h, &board.rgba);
         self.session.app_mut().set_cart_backing(board);
-        for shell in GbShell::ALL {
-            let board = slot_ui::cart_backing(slot_ui::CartShape::Gb(shell));
-            let id = compositor.create_texture(board.w, board.h, &board.rgba);
-            self.session.app_mut().set_gb_cart_backing(shell, id);
-        }
+        let notched = slot_ui::cart_backing(slot_ui::CartShape::Gb(GbShell::Notched));
+        let notched = compositor.create_texture(notched.w, notched.h, &notched.rgba);
+        let rounded = slot_ui::cart_backing(slot_ui::CartShape::Gb(GbShell::Rounded));
+        let rounded = compositor.create_texture(rounded.w, rounded.h, &rounded.rgba);
+        self.session
+            .app_mut()
+            .set_gb_cart_backings(notched, rounded);
+        let shadow = slot_ui::shape_shadow(slot_ui::CartShape::Pico8);
+        let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
+        self.session.app_mut().set_pico8_cart_shadow(id);
         let board = slot_ui::cart_backing(slot_ui::CartShape::Pico8);
         let id = compositor.create_texture(board.w, board.h, &board.rgba);
         self.session.app_mut().set_pico8_cart_backing(id);
@@ -2403,9 +2405,7 @@ fn sync_overlay(app: &mut App, compositor: &mut Compositor, state: &mut OverlayS
         #[cfg(feature = "nds")]
         Console::Nds,
     ] {
-        let Some(at) = crate::app::overlay_slot(platform) else {
-            continue;
-        };
+        let at = crate::app::overlay_slot(platform);
         let label = app.overlay_label(platform);
         if state.labels[at] == label {
             continue;
