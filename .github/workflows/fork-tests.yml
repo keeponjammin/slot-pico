@@ -40,9 +40,12 @@ jobs:
           status=0
           cargo test --no-fail-fast -p slot \
             --test app --test boot_screen --test core_options --test core_picker --test fake08 \
-            --test header_index_boot --test in_game_menu --test pico8 --test pico8_core --test pico8_hud \
+            --test in_game_menu --test pico8 --test pico8_core --test pico8_hud \
             --test pico8_menu --test ports --test scale --test server_carts --test studio_faces \
             --test studio_print --test studio_state --test studio_view --test update || status=1
+          # One process for all its tests, as cargo test runs them, shares the header index
+          # they each set up: upstream runs them one process each with nextest.
+          cargo test --no-fail-fast -p slot --test header_index_boot -- --test-threads=1 || status=1
           cargo test --no-fail-fast -p slot-ui \
             --test board --test cart --test chrome --test floppy --test quick_menu --test toast || status=1
           cargo test --no-fail-fast -p slot-store --test core --test platform || status=1
