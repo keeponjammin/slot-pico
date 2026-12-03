@@ -190,6 +190,55 @@ static void *game_ud;
 static uint16_t game_format;
 static uint8_t game_silence;
 
+/* How SDL's audio formats are made up: bits per sample, then flags. */
+#define AUDIO_BITS(f) ((f) & 0xff)
+#define AUDIO_FLOAT(f) (((f) & 0x0100) != 0)
+#define AUDIO_BIG_ENDIAN(f) (((f) & 0x1000) != 0)
+#define AUDIO_SIGNED(f) (((f) & 0x8000) != 0)
+
+/* Whether the shim can scale samples of `format`: all of SDL's, which are
+ * 8, 16 or 32-bit integers, signed or not, or 32-bit floats, either way
+ * round. */
+static int scalable(uint16_t format)
+{
+	int bits = AUDIO_BITS(format);
+	if (AUDIO_FLOAT(format))
+		return bits == 32;
+	return bits == 8 || bits == 16 || bits == 32;
+}
+
+/* Scales samples of any format `scalable` takes by `g`, a sample at a time
+ * as it is laid out: integers in 16.16 fixed point. */
+static void scale_any(uint8_t *stream, int len, float g)
+{
+	uint16_t f = game_format;
+	if (!scalable(f))
+		return;
+	int bytes = AUDIO_BITS(f) / 8, big = AUDIO_BIG_ENDIAN(f);
+	int shift = 32 - 8 * bytes;
+	uint32_t mid = 1u << (8 * bytes - 1);
+	int64_t q = (int64_t)(g * 65536.0f + 0.5f);
+	for (int i = 0; i + bytes <= len; i += bytes) {
+		uint8_t *p = stream + i;
+		uint32_t u = 0;
+		for (int k = 0; k < bytes; k++)
+			u |= (uint32_t)p[k] << (8 * (big ? bytes - 1 - k : k));
+		if (AUDIO_FLOAT(f)) {
+			float s;
+			memcpy(&s, &u, 4);
+			s *= g;
+			memcpy(&u, &s, 4);
+		} else {
+			/* As a signed sample, its sign carried up from the top bit. */
+			int32_t s = AUDIO_SIGNED(f) ? (int32_t)(u << shift) >> shift : (int32_t)(u - mid);
+			s = (int32_t)((int64_t)s * q / 65536);
+			u = AUDIO_SIGNED(f) ? (uint32_t)s : (uint32_t)s + mid;
+		}
+		for (int k = 0; k < bytes; k++)
+			p[k] = (uint8_t)(u >> (8 * (big ? bytes - 1 - k : k)));
+	}
+}
+
 static void at_slots_volume(void *unused, uint8_t *stream, int len)
 {
 	(void)unused;
@@ -211,6 +260,8 @@ static void at_slots_volume(void *unused, uint8_t *stream, int len)
 		float *s = (float *)stream;
 		for (int i = 0; i < len / 4; i++)
 			s[i] *= g;
+	} else {
+		scale_any(stream, len, g);
 	}
 }
 
@@ -238,7 +289,10 @@ int SDL_OpenAudio(AudioSpec *desired, AudioSpec *obtained)
 		desired->size = mine.size;
 		desired->silence = mine.silence;
 	}
-	fprintf(stderr, "slot: pico8: audio at slot's volume, format 0x%x\n", game_format);
+	if (scalable(game_format))
+		fprintf(stderr, "slot: pico8: audio at slot's volume, format 0x%x\n", game_format);
+	else
+		fprintf(stderr, "slot: pico8: audio format 0x%x, only muted at slot's volume 0\n", game_format);
 	return r;
 }
 
