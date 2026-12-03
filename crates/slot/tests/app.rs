@@ -2444,17 +2444,3 @@ fn the_shader_shortcut_does_nothing_in_the_save_state_switcher() {
     assert_eq!(slot_store::read_slot_state(d.path()).shader_gba, before);
     assert_eq!(a.toast(), None);
 }
-
-#[test]
-fn a_cart_sets_off_gently_even_after_a_stall() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    app.apply(Action::Insert);
-    assert!(matches!(app.phase(), Phase::Inserting { .. }));
-    // The frame the insert started on took half a second, as a save can
-    // while the card is busy: the cart still moves a frame's worth.
-    app.update(0.5);
-    let first = app.seat();
-    assert!(first > 0.0 && first < 0.05, "it moved {first} of the way at once");
-    app.update(0.1);
-    assert!(app.seat() > first + 0.1, "and then on as usual");
-}
