@@ -118,9 +118,10 @@ pub fn is_portmaster(path: &Path) -> bool {
         .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(PORTMASTER_FILE))
 }
 
-/// Run on every boot: puts right a runtime cut off as it was replaced, puts
-/// the PortMaster cart on the Ports shelf once, on every card, and its label
-/// beside it while it has none, and labels ports that have none.
+/// Run on every boot: puts right a runtime cut off as it was replaced, and
+/// puts the PortMaster cart on the Ports shelf once, on every card, and its
+/// label beside it while it has none. Ports that have no label get theirs
+/// from `Labelling`, which slot starts as it boots.
 pub fn stock_shelf(root: &Path) {
     recover_runtime(root);
     let cart = ports_dir(root).join(PORTMASTER_FILE);
@@ -142,7 +143,6 @@ pub fn stock_shelf(root: &Path) {
             eprintln!("slot: ports: {}: {e}", label.display());
         }
     }
-    write_labels(root);
 }
 
 /// The shelf as it can be played: the PortMaster cart joins a shelf but
@@ -287,14 +287,15 @@ pub fn label_png(script: &Path) -> Option<Vec<u8>> {
     }
 }
 
-/// Run on every boot and once PortMaster quits: writes a label for every
-/// port in `Games/PORTS` that has none in `Labels/PORTS`, from the art
-/// PortMaster put in its folder. A port without art keeps its handwritten
-/// label.
-pub fn write_labels(root: &Path) {
+/// Writes a label for every port in `Games/PORTS` that has none in
+/// `Labels/PORTS`, from the art PortMaster put in its folder, and returns
+/// them by the stem of the port each is for. A port without art keeps its
+/// handwritten label.
+pub fn write_labels(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut written = Vec::new();
     let games = ports_dir(root);
     let Ok(entries) = std::fs::read_dir(&games) else {
-        return;
+        return written;
     };
     let labels = labels_dir(root);
     let have = slot_store::listing(&labels);
@@ -319,9 +320,42 @@ pub fn write_labels(root: &Path) {
         };
         let out = labels.join(name);
         let _ = std::fs::create_dir_all(&labels);
-        if let Err(e) = slot_store::atomic_write(&out, &png) {
-            eprintln!("slot: ports: {}: {e}", out.display());
+        match slot_store::atomic_write(&out, &png) {
+            Ok(()) => written.push((stem.to_string(), out)),
+            Err(e) => eprintln!("slot: ports: {}: {e}", out.display()),
         }
+    }
+    written
+}
+
+/// `write_labels` on a thread of its own, as slot boots and once PortMaster
+/// quits: cutting a port's art to a label takes a while on the device, and
+/// the shelf goes on meanwhile, with handwritten labels until then.
+pub struct Labelling {
+    job: Option<std::thread::JoinHandle<Vec<(String, PathBuf)>>>,
+    done: Option<Vec<(String, PathBuf)>>,
+}
+
+impl Labelling {
+    pub fn start(root: &Path) -> Labelling {
+        let dir = root.to_path_buf();
+        let job = std::thread::Builder::new()
+            .name("slot-port-labels".into())
+            .spawn(move || write_labels(&dir))
+            .map_err(|e| eprintln!("slot: ports: {e}"))
+            .ok();
+        let done = job.is_none().then(|| write_labels(root));
+        Labelling { job, done }
+    }
+
+    /// The labels written, by the stem of the port each is for, once all
+    /// of them are.
+    pub fn finished(&mut self) -> Option<Vec<(String, PathBuf)>> {
+        if self.job.as_ref().is_some_and(|j| !j.is_finished()) {
+            return None;
+        }
+        let joined = self.job.take().and_then(|j| j.join().ok());
+        Some(joined.or_else(|| self.done.take()).unwrap_or_default())
     }
 }
 

@@ -576,21 +576,36 @@ fn ports_installed_in_portmaster_are_on_the_shelf_once_it_quits() {
         "the new port is on the shelf: {:?}",
         a.shelf_stems()
     );
-    let labelled = |stem: &str| {
+    assert_eq!(
+        labelled_soon(&mut a, "Alex vs Bus"),
+        Some(true),
+        "it wears its art once it is cut"
+    );
+    assert_eq!(
+        a.carts()
+            .find(|c| c.stem == "Abombniball")
+            .map(|c| c.label.is_some()),
+        Some(false),
+        "no art: written by hand"
+    );
+}
+
+/// Whether the port `stem` on the shelf wears a label once the labels
+/// being written, on a thread of their own, are.
+fn labelled_soon(a: &mut App, stem: &str) -> Option<bool> {
+    let labelled = |a: &App| {
         a.carts()
             .find(|c| c.stem == stem)
             .map(|c| c.label.is_some())
     };
-    assert_eq!(
-        labelled("Alex vs Bus"),
-        Some(true),
-        "it wears its art at once"
-    );
-    assert_eq!(
-        labelled("Abombniball"),
-        Some(false),
-        "no art: written by hand"
-    );
+    for _ in 0..500 {
+        if labelled(a) == Some(true) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        a.update(1.0 / 60.0);
+    }
+    labelled(a)
 }
 
 /// Two games besides the PortMaster cart, which it needs to be on a shelf.
@@ -851,6 +866,16 @@ fn a_port_wears_its_cover_or_else_its_screenshot_on_its_label() {
     .unwrap();
 
     ports::stock_shelf(root);
+    let mut written: Vec<String> = ports::write_labels(root)
+        .into_iter()
+        .map(|(stem, label)| {
+            assert_eq!(label, labels.join(format!("{stem}.png")));
+            stem
+        })
+        .collect();
+    written.sort();
+    assert_eq!(written, ["Abbaye", "Alex vs Bus", "Old", "Sprout"]);
+    assert!(ports::write_labels(root).is_empty(), "each is written once");
     let size = (ports::LABEL_W, ports::LABEL_H);
     let sprout = std::fs::read(labels.join("Sprout.png")).expect("a label from the cover");
     assert_eq!(
@@ -921,13 +946,17 @@ fn a_ports_art_is_cropped_to_its_floppys_label() {
     install_port(root, "Abbaye.sh", "abbaye", Some(&png));
     std::fs::write(root.join("Games/GBA/Emerald.gba"), [0u8; 512]).unwrap();
     common::clocked(root);
-    let a = App::boot(root);
+    let mut a = App::boot(root);
+    assert_eq!(
+        labelled_soon(&mut a, "Abbaye"),
+        Some(true),
+        "it wears its screenshot"
+    );
     let cart = a
         .carts()
         .find(|c| c.stem == "Abbaye")
         .expect("the port is on the shelf")
         .clone();
-    assert!(cart.label.is_some(), "it wears its screenshot");
     let art = slot::label_cache::label_art(root, &cart).expect("art on its label");
     let (lw, lh) = (slot_ui::FLOPPY_LABEL_W, slot_ui::FLOPPY_LABEL_H);
     assert_eq!(slot_ui::label_size(&cart), (lw, lh));
