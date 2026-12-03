@@ -481,15 +481,19 @@ fn fetch_url(agent: &ureq::Agent, url: &str, limit: u64) -> Fetched {
             return Fetched::Offline;
         }
     };
-    let mut bytes = Vec::new();
     match response
         .into_body()
         .into_with_config()
         .limit(limit)
-        .reader()
-        .read_to_end(&mut bytes)
+        .read_to_vec()
     {
-        Ok(_) => Fetched::Cart(bytes),
+        Ok(bytes) => Fetched::Cart(bytes),
+        // An answer too big to be the cart is this cart's trouble, not the
+        // network's: the next may come.
+        Err(e @ ureq::Error::BodyExceedsLimit(_)) => {
+            eprintln!("slot: pico8: {url}: {e}");
+            Fetched::Missing
+        }
         Err(e) => {
             eprintln!("slot: pico8: {url}: {e}");
             Fetched::Offline
@@ -552,7 +556,7 @@ impl Wget {
 
 /// `slot --wget`: fetches as `wget` would, with wget's exit codes: 0 done,
 /// 1 bad arguments, 3 the file could not be written, 4 no network, 8 the
-/// server said no.
+/// server said no, or answered with more than Splore could want.
 pub fn wget(args: &[String]) -> i32 {
     let Some(job) = Wget::parse(args) else {
         eprintln!("slot: wget: no URL in {args:?}");
@@ -589,17 +593,24 @@ pub fn wget(args: &[String]) -> i32 {
             return 4;
         }
     };
-    let mut body = Vec::new();
-    if let Err(e) = reply
+    let body = match reply
         .into_body()
         .into_with_config()
         .limit(WGET_LIMIT)
-        .reader()
-        .read_to_end(&mut body)
+        .read_to_vec()
     {
-        eprintln!("slot: wget: {}: {e}", job.url);
-        return 4;
-    }
+        Ok(body) => body,
+        // Too big to be what Splore asked for: the server's answer was no
+        // good, which wget says as it does for any other.
+        Err(e @ ureq::Error::BodyExceedsLimit(_)) => {
+            eprintln!("slot: wget: {}: {e}", job.url);
+            return 8;
+        }
+        Err(e) => {
+            eprintln!("slot: wget: {}: {e}", job.url);
+            return 4;
+        }
+    };
     let written = match job.out.as_deref() {
         Some(p) if p != Path::new("-") => std::fs::write(p, &body),
         _ => std::io::Write::write_all(&mut std::io::stdout(), &body),

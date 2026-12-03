@@ -1720,3 +1720,16 @@ fn a_cart_on_fake08_gets_glass() {
     assert_eq!(a.screen_shader(), slot_store::Shader::Glass);
     assert_eq!(a.screen_effect(), slot_gfx::ScreenEffect::Glass);
 }
+
+#[test]
+fn an_answer_too_big_for_wget_is_the_servers_trouble_not_the_networks() {
+    let d = TempDir::new().unwrap();
+    let out = d.path().join("cart.p8.png");
+    let big: &'static [u8] = Box::leak(vec![0u8; 9 << 20].into_boxed_slice());
+    // The server may find slot hung up before it was done: its thread is
+    // left to that.
+    let (url, _) = serve_once("200 OK", big);
+    let code = pico8::wget(&args(&[&url, "-q", "-O", out.to_str().unwrap()]));
+    assert_eq!(code, 8, "Splore would take it for no network");
+    assert!(!out.exists());
+}
